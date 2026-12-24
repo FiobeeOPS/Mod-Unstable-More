@@ -100,7 +100,7 @@ public final class PowerManager {
             if (s.breaker) { s.breaker = false; bonus += 6; launch(p, e, Powers.flat(p).scale(1.8).add(0, 0.5, 0)); }
             if (s.lifesteal > 0) p.heal(2);
             float extra = bonus;
-            if (extra > 0) later(1, () -> { e.invulnerableTime = 0; Powers.hurt(p, e, extra); });
+                        if (extra > 0) later(11, () -> Powers.hurt(p, e, extra));
             return InteractionResult.PASS;
         });
         // Bloodthirst: kills heal ClownPierce
