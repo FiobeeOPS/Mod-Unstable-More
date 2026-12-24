@@ -11,14 +11,24 @@ import net.minecraft.resources.Identifier;
 public class UnstableSmpKitsClient implements ClientModInitializer {
     @Override public void onInitializeClient() {
         var category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath("unstablesmpkits", "powers"));
-        int[] codes = {InputConstants.KEY_R, InputConstants.KEY_G, InputConstants.KEY_V, InputConstants.KEY_X};
-        KeyMapping[] keys = new KeyMapping[4];
-        for (int i = 0; i < 4; i++)
+        int[] codes = {InputConstants.KEY_R, InputConstants.KEY_G, InputConstants.KEY_V, InputConstants.KEY_X, InputConstants.KEY_Z};
+        var menu = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.unstablesmpkits.menu", InputConstants.KEY_K, category));
+        ClientPlayNetworking.registerGlobalReceiver(OpenMenuPacket.TYPE,
+            (packet, context) -> context.client().gui.setScreen(new KitSelectorScreen()));
+        boolean[] held = {false};
+        KeyMapping[] keys = new KeyMapping[5];
+        for (int i = 0; i < 5; i++)
             keys[i] = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.unstablesmpkits." + i, codes[i], category));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i < 5; i++)
                 while (keys[i].consumeClick())
                     if (client.player != null) ClientPlayNetworking.send(new PowerKeybindPacket(i));
+            while (menu.consumeClick()) client.gui.setScreen(new KitSelectorScreen());
+            // Click Aura: a fresh attack press while airborne
+            boolean down = client.options.keyAttack.isDown();
+            if (down && !held[0] && client.player != null && !client.player.onGround())
+                ClientPlayNetworking.send(new PowerKeybindPacket(5));
+            held[0] = down;
         });
     }
 }

@@ -19,35 +19,30 @@ public final class KitManager {
         run(p, "effect clear @s");
     }
 
-    private static void armor(ServerPlayer p, String slot, String piece, String trim, String extra) {
-        run(p, "item replace entity @s armor." + slot + " with netherite_" + piece + "[enchantments={" + BASE + extra
-            + "},trim={pattern:\"" + trim + "\",material:\"amethyst\"}]");
-    }
-
-    private static void give(ServerPlayer p, String item, int count) { run(p, "give @s " + item + " " + count); }
-
-    public static void wemmbu(ServerPlayer p) {
+    public static void equip(ServerPlayer p, String id) {
+        if (id.equals("reset")) { reset(p); return; }
+        var kit = Kits.ALL.stream().filter(k -> k.id().equals(id)).findFirst().orElse(null);
+        if (kit == null) return;
         reset(p);
-        armor(p, "head", "helmet", "sentry", ",respiration:3,aqua_affinity:1");
-        armor(p, "chest", "chestplate", "rib", "");
-        armor(p, "legs", "leggings", "spire", ",swift_sneak:3");
-        armor(p, "feet", "boots", "snout", ",feather_falling:4,depth_strider:3,soul_speed:3");
-        give(p, "mace[enchantments={density:5,wind_burst:3,fire_aspect:2" + KEEP + "},custom_name=\"Burst\"]", 1);
-        give(p, "mace[enchantments={breach:4,wind_burst:3,fire_aspect:2" + KEEP + "},custom_name=\"Shredder\"]", 1);
-        for (int i = 0; i < 2; i++)
-            give(p, "netherite_sword[enchantments={sharpness:5,sweeping_edge:3,knockback:2,fire_aspect:2" + KEEP + "}]", 1);
-        for (String rod : new String[]{"nuke", "stab"})
-            give(p, "fishing_rod[unbreakable={},custom_data={us_rod:\"" + rod + "\"},custom_name=\""
-                + (rod.equals("nuke") ? "Nuke Shot" : "Stab Shot") + "\"]", 1);
-        give(p, "totem_of_undying", 5);
-        give(p, "golden_apple", 192);
-        give(p, "wind_charge", 320);
-        give(p, "firework_rocket[fireworks={flight_duration:2}]", 64);
-        for (int i = 0; i < 3; i++) {
-            give(p, "potion[potion_contents={potion:\"strong_strength\"}]", 1);
-            give(p, "potion[potion_contents={potion:\"long_fire_resistance\"}]", 1);
+        boolean maceUser = id.equals("wemmbu") || id.equals("ashswagg") || id.equals("shoebilly");
+        String[] trims = kit.trims().split(" ");
+        String[] slots = {"head", "chest", "legs", "feet"};
+        String[] pieces = {"helmet", "chestplate", "leggings", "boots"};
+        String[] extra = {",respiration:3,aqua_affinity:1", "", ",swift_sneak:3", ",feather_falling:4,depth_strider:3,soul_speed:3"};
+        for (int i = 0; i < 4; i++) {
+            String[] t = trims[i].split(":");
+            run(p, "item replace entity @s armor." + slots[i] + " with netherite_" + pieces[i] + "[enchantments={" + BASE
+                + (maceUser ? "" : ",blast_protection:4") + extra[i] + "},trim={pattern:'" + t[0] + "',material:'" + t[1] + "'}]");
         }
-        give(p, "elytra[enchantments={unbreaking:3,mending:1}]", 1);
-        PowerManager.setKit(p);
+        for (String entry : kit.items()) {
+            var m = entry.matches("\\d+\\*.*") ? entry.split("\\*", 2) : new String[]{"1", entry};
+            int count = Integer.parseInt(m[0]);
+            // potions do not stack, so give them one at a time
+            if (m[1].startsWith("potion")) for (int i = 0; i < count; i++) run(p, "give @s " + m[1] + " 1");
+            else run(p, "give @s " + m[1] + " " + count);
+        }
+        PowerManager.setKit(p, id);
+        p.sendSystemMessage(net.minecraft.network.chat.Component.literal(kit.name() + " equipped"));
+        run(p, "playsound minecraft:entity.player.levelup player @s");
     }
 }

@@ -11,12 +11,21 @@ public class UnstableSmpKits implements ModInitializer {
         PayloadTypeRegistry.serverboundPlay().register(PowerKeybindPacket.TYPE, PowerKeybindPacket.CODEC);
         ServerPlayNetworking.registerGlobalReceiver(PowerKeybindPacket.TYPE,
             (packet, context) -> PowerManager.activate(context.player(), packet.slot()));
+        PayloadTypeRegistry.serverboundPlay().register(SelectKitPacket.TYPE, SelectKitPacket.CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(OpenMenuPacket.TYPE, OpenMenuPacket.CODEC);
+        ServerPlayNetworking.registerGlobalReceiver(SelectKitPacket.TYPE,
+            (packet, context) -> KitManager.equip(context.player(), packet.kitId()));
         PowerManager.init();
-        CommandRegistrationCallback.EVENT.register((dispatcher, access, env) ->
-            dispatcher.register(Commands.literal("unstablekit")
-                .then(Commands.literal("wemmbu").executes(c -> {
-                    KitManager.wemmbu(c.getSource().getPlayerOrException()); return 1; }))
-                .then(Commands.literal("reset").executes(c -> {
-                    KitManager.reset(c.getSource().getPlayerOrException()); return 1; }))));
+        CommandRegistrationCallback.EVENT.register((dispatcher, access, env) -> {
+            dispatcher.register(Commands.literal("unstablegui").executes(c -> {
+                ServerPlayNetworking.send(c.getSource().getPlayerOrException(), new OpenMenuPacket("")); return 1; }));
+            var root = Commands.literal("unstablekit");
+            for (var kit : Kits.ALL)
+                root.then(Commands.literal(kit.id()).executes(c -> {
+                    KitManager.equip(c.getSource().getPlayerOrException(), kit.id()); return 1; }));
+            root.then(Commands.literal("reset").executes(c -> {
+                KitManager.reset(c.getSource().getPlayerOrException()); return 1; }));
+            dispatcher.register(root);
+        });
     }
 }

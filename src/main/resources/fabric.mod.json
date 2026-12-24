@@ -1,3 +1,3 @@
-{"schemaVersion":1,"id":"unstablesmpkits","version":"2.0.0","name":"Unstable SMP Kits","environment":"*",
+{"schemaVersion":1,"id":"unstablesmpkits","version":"2.1.0","name":"Unstable SMP Kits","environment":"*",
 "entrypoints":{"main":["kits.UnstableSmpKits"],"client":["kits.UnstableSmpKitsClient"]},
 "depends":{"minecraft":"~26.3","fabricloader":">=0.20.1","fabric-api":"*"}}
