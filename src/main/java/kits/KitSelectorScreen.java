@@ -10,27 +10,29 @@ import net.minecraft.network.chat.Component;
 public class KitSelectorScreen extends Screen {
     public KitSelectorScreen() { super(Component.literal("Unstable SMP Kit Selector")); }
 
+    private static final String[] INFO = {
+        "R Sky-Curve  G Launch  V Resonance  X Overdrive  Z Orbital", "R Cart Combo  G Dome  V Spear Dash  X Overdrive  Z God Mode",
+        "R Skull Storm  G Swap  V Null Army  X Lag  Z Server Crash", "R Guards  G Escape  V Rally  X Decoy  Z Legion",
+        "R Lunge  G Domain  V Totem Breaker  X Sweep  Z Reign", "R Smoke  G Ambush  V Cage  X Contract  Z Execution",
+        "R Skewer  G Barrage  V Fire Slash  X Vault  Z Astral", "R Snipe  G Shotgun  V Rail Dash  X Detonate  Z Network",
+        "R Slipstream  G Updraft  V Dive  X Rebound  Z Tempest"};
+    private int index;
+
     @Override protected void init() {
-        addRenderableWidget(new StringWidget(width / 2 - 100, 12, 200, 12, title, font));
-        int w = Math.min(108, width / 4);
-        for (int i = 0; i < Kits.ALL.size(); i++) {
-            var kit = Kits.ALL.get(i);
-            // row 1: the four protagonists, then side characters
-            int row = i < 4 ? 0 : 1 + (i - 4) / 4;
-            int inRow = row == 2 ? 3 : 4;
-            int col = i < 4 ? i : (i - 4) % 4;
-            int x = width / 2 - inRow * w / 2 + col * w;
-            int y = 34 + row * 34 + (row > 0 ? 10 : 0);
-            String tip = kit.role() + "\nTrims: " + kit.trims().replace(" ", ", ")
-                + (kit.id().equals("wemmbu")
-                    ? "\nMaces, swords, Nuke and Stab rods\nR Orbital, G Sky-Launch, V Time-Warp, X Blink, Z Apocalypse"
-                      + "\nPassives: Gravity Slam, Momentum, Artillery Immunity"
-                    : "\nR, G, V, X powers and Z ultimate");
-            addRenderableWidget(Button.builder(Component.literal(kit.name()).withColor(kit.color()), b -> pick(kit.id()))
-                .bounds(x + 2, y, w - 4, 28).tooltip(Tooltip.create(Component.literal(tip))).build());
-        }
-        addRenderableWidget(Button.builder(Component.literal("Clear Powers / Reset"), b -> pick("reset"))
-            .bounds(width / 2 - 80, 152, 160, 20).build());
+        var kit = Kits.ALL.get(index);
+        addRenderableWidget(new StringWidget(width / 2 - 100, 20, 200, 12, title, font));
+        addRenderableWidget(Button.builder(Component.literal(kit.name() + " - " + kit.role()).withColor(kit.color()), b -> pick(kit.id()))
+            .bounds(width / 2 - 90, 60, 180, 40).tooltip(Tooltip.create(Component.literal(INFO[index] + "\nTrims: " + kit.trims()))).build());
+        addRenderableWidget(Button.builder(Component.literal("<"), b -> slide(-1)).bounds(width / 2 - 120, 70, 24, 20).build());
+        addRenderableWidget(Button.builder(Component.literal(">"), b -> slide(1)).bounds(width / 2 + 96, 70, 24, 20).build());
+        addRenderableWidget(new StringWidget(width / 2 - 160, 110, 320, 12, Component.literal(INFO[index]), font));
+        addRenderableWidget(Button.builder(Component.literal("Clear / Reset"), b -> pick("reset"))
+            .bounds(width / 2 - 70, 140, 140, 20).build());
+    }
+
+    private void slide(int step) {
+        index = Math.floorMod(index + step, Kits.ALL.size());
+        rebuildWidgets();
     }
 
     private void pick(String id) {

@@ -26,7 +26,7 @@ public class UnstableSmpKitsClient implements ClientModInitializer {
             while (menu.consumeClick()) client.gui.setScreen(new KitSelectorScreen());
             // Click Aura: a fresh attack press while airborne
             boolean down = client.options.keyAttack.isDown();
-            if (down && !held[0] && client.player != null && !client.player.onGround())
+            if (down && !held[0] && client.player != null)
                 ClientPlayNetworking.send(new PowerKeybindPacket(5));
             held[0] = down;
         });

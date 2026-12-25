@@ -26,6 +26,8 @@ public class UnstableSmpKits implements ModInitializer {
             root.then(Commands.literal("reset").executes(c -> {
                 KitManager.reset(c.getSource().getPlayerOrException()); return 1; }));
             dispatcher.register(root);
+            dispatcher.register(Commands.literal("unstablereset").executes(c -> {
+                KitManager.reset(c.getSource().getPlayerOrException()); return 1; }));
         });
     }
 }

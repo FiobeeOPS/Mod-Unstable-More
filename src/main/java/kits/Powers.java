@@ -4,7 +4,13 @@ import static kits.PowerManager.*;
 
 import java.util.*;
 import java.util.function.Consumer;
+import com.mojang.datafixers.util.Pair;
 import net.minecraft.core.Holder;
+import net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.effect.MobEffect;
@@ -44,8 +50,11 @@ final class Powers {
     // Friendly mobs: PowerManager steers any mob named "<player>'s ..." and removes it on expiry
     static void minions(ServerPlayer p, String type, String title, Vec3 c, int n, int seconds, int power) {
         String name = p.getScoreboardName() + "'s " + title;
+        String gear = !type.equals("husk") ? "" : ",equipment:{head:{id:\"netherite_helmet\"},chest:{id:\"netherite_chestplate\"},"
+            + "legs:{id:\"netherite_leggings\"},feet:{id:\"netherite_boots\"},mainhand:{id:\"netherite_sword\",components:{\"enchantments\":{sharpness:5}}}},"
+            + "drop_chances:{head:0f,chest:0f,legs:0f,feet:0f,mainhand:0f}";
         for (int i = 0; i < n; i++)
-            summon(p, type, ring(c, i, n, 3), "{CustomName:\"" + name + "\",PersistenceRequired:1b,"
+            summon(p, type, ring(c, i, n, 3), "{CustomName:\"" + name + "\",PersistenceRequired:1b" + gear + ","
                 + "active_effects:[{id:\"strength\",amplifier:" + power + ",duration:" + seconds * 20 + "},"
                 + "{id:\"speed\",amplifier:1,duration:" + seconds * 20 + "},{id:\"fire_resistance\",duration:9999}]}");
         later(seconds * 20, () -> KitManager.run(p, "kill @e[name=\"" + name + "\",distance=..128]"));
@@ -73,119 +82,222 @@ final class Powers {
             if (o != p && o.isAlliedTo(p) && o.distanceTo(p) <= r) action.accept(o);
     }
 
+    static void vfx(ServerPlayer p, Vec3 at, double spread, int count, String... types) {
+        for (String t : types) particles(p, "minecraft:" + t, at, spread, spread / 2, count * 2);
+    }
+    static void slash(ServerPlayer p, double range, double cone, float damage) {
+        vfx(p, p.getEyePosition().add(p.getLookAngle().scale(2)), 1.5, 8, "sweep_attack", "crit", "electric_spark");
+        each(p, range, e -> { if (e.position().subtract(p.position()).normalize().dot(flat(p)) > cone) { e.stopUsingItem(); hurt(p, e, damage); } });
+    }
+    static void blast(ServerPlayer p, LivingEntity e) {
+        vfx(p, e.position(), 0.5, 2, "explosion_emitter", "crimson_spore");
+        later(11, () -> hurt(p, e, 6));
+    }
+    static void smash(ServerPlayer p, State s, LivingEntity e) {
+        float power = (float) Math.min(40, 8 + p.fallDistance * 2);
+        e.stopUsingItem();
+        p.attack(e);
+        later(11, () -> hurt(p, e, power));
+        for (LivingEntity o : near(p, e.position(), s.resonance > 0 ? 10 : 4))
+            launch(p, o, o.position().subtract(p.position()).normalize().scale(1.2).add(0, 0.6, 0));
+        if (s.resonance > 0) for (LivingEntity o : near(p, e.position(), 10)) hurt(p, o, power / 2);
+        vfx(p, e.position(), 2, 30, "gust_emitter_large", "crit", "enchanted_hit", "cloud");
+        KitManager.run(p, "playsound minecraft:item.mace.smash_ground_heavy player @a ~ ~ ~ 2 1");
+        if (s.kit.equals("shoebilly")) { launch(p, p, new Vec3(0, 1.6, 0)); later(12, p::startFallFlying); }
+    }
+
     static void use(ServerPlayer p, State s, int slot) {
+        String[] theme = switch (s.kit) {
+            case "wemmbu" -> new String[]{"end_rod", "witch", "portal", "firework"};
+            case "flame" -> new String[]{"flame", "lava", "small_flame"};
+            case "spoke" -> new String[]{"squid_ink", "sculk_soul", "reverse_portal"};
+            case "parrot" -> new String[]{"totem_of_undying", "firework", "end_rod"};
+            case "clown" -> new String[]{"crimson_spore", "soul_fire_flame", "lava"};
+            case "ashswagg" -> new String[]{"large_smoke", "white_ash", "witch"};
+            case "manepear" -> new String[]{"end_rod", "wax_on", "crit"};
+            case "theo" -> new String[]{"electric_spark", "firework", "cloud"};
+            default -> new String[]{"cloud", "snowflake", "end_rod"};
+        };
+        vfx(p, p.position().add(0, 1, 0), 1.2, 40, theme);
         switch (s.kit) {
+            case "wemmbu" -> { switch (slot) {
+                case 0 -> { dash(p, 1.6, 0.9); later(8, () -> dash(p, 0.8, 0.9)); }
+                case 1 -> launch(p, p, new Vec3(0, 2.4, 0));
+                case 2 -> s.resonance = 6000;
+                case 3 -> { s.overdrive = 1200; p.getAbilities().mayfly = true; p.onUpdateAbilities(); fx(p, MobEffects.HASTE, 60, 9); }
+                case 4 -> { Vec3 a = p.position(), b = aim(p);
+                    for (Vec3 c : new Vec3[]{a, b}) {
+                        for (int y = 0; y < 30; y += 3) vfx(p, c.add(0, y, 0), 5, 25, "end_rod", "flash", "firework", "cloud", "white_ash");
+                        vfx(p, c.add(0, 1, 0), 6, 8, "sonic_boom");
+                        ServerLevel level = (ServerLevel) p.level();
+                        for (LivingEntity e : near(p, c, 10)) e.hurtServer(level, level.damageSources().fellOutOfWorld(), 60); } }
+            } }
             case "flame" -> { switch (slot) {
-                case 0 -> on(p, t -> minions(p, "wolf", "Pack", t.position(), 9, 10, 1));
-                case 1 -> { dash(p, 2.0, 0.2);
-                    for (int i = 1; i <= 8; i++) { Vec3 at = p.position().add(flat(p).scale(i)); block(p, at, "fire");
-                        for (LivingEntity e : near(p, at, 1.5)) hurt(p, e, 8); } }
-                case 2 -> { fx(p, MobEffects.STRENGTH, 6, 2); fx(p, MobEffects.SPEED, 6, 2); fx(p, MobEffects.HASTE, 6, 2); s.lifesteal = 120; }
-                case 3 -> on(p, t -> { for (int i = 0; i < 5; i++) block(p, ring(t.position(), i, 4, i == 4 ? 0 : 1), "cobweb"); });
-                case 4 -> { minions(p, "wolf", "Alpha Pack", p.position(), 20, 10, 3); fx(p, MobEffects.STRENGTH, 10, 3); s.lifesteal = 200;
-                    each(p, 25, e -> { e.igniteForSeconds(8); block(p, e.position(), "fire"); }); }
+                case 0 -> on(p, t -> { carts(p, t.position(), 3);
+                    later(4, () -> summon(p, "arrow", t.position().add(0, 3, 0), "{Fire:100s,Motion:[0.0,-2.0,0.0]}")); });
+                case 1 -> { s.dome = 1200; fx(p, MobEffects.STRENGTH, 60, 2); fx(p, MobEffects.RESISTANCE, 60, 2); }
+                case 2 -> { for (int i = 0; i < 6; i++) later(i * 2, () -> { dash(p, 2.5, 0.05); vfx(p, p.position(), 1.5, 10, "crit", "flame", "sweep_attack");
+                    each(p, 3, e -> hurt(p, e, 10)); }); }
+                case 3 -> { s.lifesteal = 400; fx(p, MobEffects.STRENGTH, 20, 2); fx(p, MobEffects.SPEED, 20, 2); fx(p, MobEffects.RESISTANCE, 20, 3); fx(p, MobEffects.FIRE_RESISTANCE, 20, 0); }
+                case 4 -> { s.god = 600; p.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH).setBaseValue(40); p.heal(40);
+                    fx(p, MobEffects.SPEED, 30, 2); fx(p, MobEffects.STRENGTH, 30, 9); fx(p, MobEffects.RESISTANCE, 30, 49);
+                    minions(p, "wolf", "Alpha", p.position(), 30, 30, 9); }
             } }
             case "spoke" -> { switch (slot) {
-                case 0 -> skulls(p, aim(p), 40, 5);
+                case 0 -> { Vec3 c = aim(p); for (int i = 0; i < 10; i++) later(i * 20, () -> skulls(p, c, 8, 15)); }
                 case 1 -> on(p, t -> { Vec3 a = p.position(), b = t.position(); blink(p, b); t.teleportTo(a.x, a.y, a.z); });
-                case 2 -> minions(p, "husk", "Null", p.position(), 10, 10, 0);
-                case 3 -> each(p, 10, e -> { fx(e, MobEffects.SLOWNESS, 3, 4); fx(e, MobEffects.BLINDNESS, 3, 0); });
-                case 4 -> { minions(p, "husk", "Null", p.position(), 25, 12, 1); skulls(p, p.position(), 40, 20);
+                case 2 -> minions(p, "husk", "Null", p.position(), 10, 60, 1);
+                case 3 -> each(p, 12, e -> { fx(e, MobEffects.SLOWNESS, 6, 4); fx(e, MobEffects.BLINDNESS, 6, 0); });
+                case 4 -> { minions(p, "husk", "Null", p.position(), 25, 60, 1); skulls(p, p.position(), 40, 20); fx(p, MobEffects.INVISIBILITY, 60, 0);
                     each(p, 25, e -> { fx(e, MobEffects.BLINDNESS, 4, 0); fx(e, MobEffects.SLOWNESS, 4, 4); fx(e, MobEffects.WITHER, 4, 2); }); }
             } }
             case "parrot" -> { switch (slot) {
-                case 0 -> minions(p, "husk", "Royal Guard", p.position(), 4, 12, 1);
-                case 1 -> on(p, t -> carts(p, t.position(), 3));
+                case 0 -> minions(p, "husk", "Royal Guard", p.position(), 6, 20, 2);
+                case 1 -> { p.removeEffect(MobEffects.SLOWNESS); KitManager.run(p, "fill ~-2 ~ ~-2 ~2 ~2 ~2 air replace cobweb");
+                    fx(p, MobEffects.SPEED, 5, 2); fx(p, MobEffects.INVISIBILITY, 5, 0); }
                 case 2 -> allies(p, 8, a -> { a.removeAllEffects(); fx(a, MobEffects.REGENERATION, 6, 2); fx(a, MobEffects.RESISTANCE, 6, 1); });
-                case 3 -> { particles(p, "minecraft:campfire_cosy_smoke", p.position(), 1, 1, 60);
-                    minions(p, "armor_stand", "Decoy", p.position(), 1, 4, 0); dash(p, -2.8, 0.5); }
-                case 4 -> { minions(p, "husk", "Royal Guard", p.position(), 8, 12, 2); on(p, t -> carts(p, t.position(), 12));
-                    each(p, 20, Powers::strip);
+                case 3 -> { minions(p, "husk", "Decoy", p.position(), 1, 20, 2); blink(p, p.position().subtract(flat(p).scale(15))); }
+                case 4 -> { minions(p, "husk", "Royal Guard", p.position(), 10, 20, 2); on(p, t -> carts(p, t.position(), 12)); each(p, 20, Powers::strip);
                     allies(p, 20, a -> { fx(a, MobEffects.REGENERATION, 8, 3); fx(a, MobEffects.RESISTANCE, 8, 2); fx(a, MobEffects.ABSORPTION, 8, 3); }); }
             } }
             case "clown" -> { switch (slot) {
-                case 0 -> { dash(p, 2.0, 0.2); each(p, 6, e -> hurt(p, e, e.getHealth() < e.getMaxHealth() * 0.4f ? 16 : 10)); }
-                case 1, 4 -> { Vec3 c = p.position(); boolean ult = slot == 4; int time = ult ? 100 : 160;
-                    s.arena = c; s.arenaRadius = ult ? 20 : 12; s.arenaTicks = time;
-                    fx(p, MobEffects.STRENGTH, time / 20, ult ? 3 : 2);
-                    if (ult) { fx(p, MobEffects.SPEED, 5, 2); for (int i = 0; i < 5; i++) later(i * 20, () -> each(p, 8, e -> hurt(p, e, 8))); } }
+                case 0 -> { dash(p, 2.0, 0.2); each(p, 6, e -> { e.stopUsingItem(); hurt(p, e, e.getHealth() < e.getMaxHealth() * 0.4f ? 16 : 10); }); }
+                case 1 -> { s.arena = p.position(); s.arenaRadius = 12; s.arenaTicks = 200; fx(p, MobEffects.FIRE_RESISTANCE, 10, 0); fx(p, MobEffects.STRENGTH, 10, 1); }
                 case 2 -> s.breaker = true;
-                case 3 -> { Vec3 from = p.getEyePosition(), dir = p.getLookAngle();
-                    for (int i = 1; i <= 24; i++) { int n = i; later(i, () -> { Vec3 at = from.add(dir.scale(n <= 12 ? n : 24 - n));
-                        particles(p, "minecraft:sweep_attack", at, 0.1, 0.1, 1);
-                        for (LivingEntity e : near(p, at, 1.5)) { e.stopUsingItem(); hurt(p, e, 7); } }); } }
-            } }
-            case "zam" -> { switch (slot) {
-                case 0 -> { dash(p, 1.8, 0.1); each(p, 5, e -> { hurt(p, e, 8); launch(p, e, flat(p).scale(1.6).add(0, 0.4, 0)); fx(e, MobEffects.SLOWNESS, 2, 3); }); }
-                case 1 -> minions(p, "husk", "Golden Knight", p.position(), 6, 15, 1);
-                case 2 -> each(p, 10, e -> { strip(e); launch(p, e, new Vec3(0, 0.6, 0)); });
-                case 3 -> { Vec3 c = p.position(), look = flat(p), side = new Vec3(-look.z, 0, look.x);
-                    for (int x = -3; x <= 3; x++) for (int y = 0; y < 3; y++) {
-                        Vec3 at = c.add(look.scale(3 - Math.abs(x) / 2.0)).add(side.scale(x)).add(0, y, 0);
-                        block(p, at, "gilded_blackstone");
-                        later(160, () -> KitManager.run(p, "execute if block " + xyz(at) + " gilded_blackstone run setblock " + xyz(at) + " air")); } }
-                case 4 -> { minions(p, "husk", "Golden Knight", p.position(), 12, 20, 2);
-                    Vec3 c = p.position();
-                    for (int i = 0; i < 48; i++) for (int y = 0; y < 3; y++) { Vec3 at = ring(c, i, 48, 9).add(0, y, 0); block(p, at, "gilded_blackstone");
-                        later(200, () -> KitManager.run(p, "execute if block " + xyz(at) + " gilded_blackstone run setblock " + xyz(at) + " air")); }
-                    each(p, 12, e -> { strip(e); hurt(p, e, 10); launch(p, e, e.position().subtract(c).normalize().scale(1.5).add(0, 0.5, 0)); }); }
+                case 3 -> slash(p, 7, 0.0, 14);
+                case 4 -> { s.reign = 240; s.arena = p.position(); s.arenaRadius = 20; s.arenaTicks = 100;
+                    fx(p, MobEffects.HASTE, 12, 4); fx(p, MobEffects.STRENGTH, 12, 3); fx(p, MobEffects.SPEED, 12, 2); }
             } }
             case "ashswagg" -> { switch (slot) {
-                case 0 -> { particles(p, "minecraft:large_smoke", p.position(), 3, 1, 300); fx(p, MobEffects.INVISIBILITY, 4, 0); fx(p, MobEffects.SPEED, 4, 2);
-                    each(p, 8, e -> { fx(e, MobEffects.BLINDNESS, 4, 0); fx(e, MobEffects.DARKNESS, 4, 0); }); }
-                case 1 -> on(p, t -> minions(p, "husk", "Assassin", t.position().subtract(t.getLookAngle().scale(2)), 3, 8, 1));
-                case 2 -> { fx(p, MobEffects.INVISIBILITY, 5, 0); each(p, 30, e -> { if (e instanceof net.minecraft.world.entity.Mob m) m.setTarget(null); }); dash(p, -2.4, 0.3); }
+                case 0 -> { Vec3 c = p.position(); fx(p, MobEffects.INVISIBILITY, 20, 0); fx(p, MobEffects.SPEED, 20, 2);
+                    for (int i = 0; i < 40; i++) later(i * 10, () -> { vfx(p, c.add(0, 1, 0), 6, 60, "large_smoke", "campfire_cosy_smoke");
+                        for (LivingEntity e : near(p, c, 10)) { fx(e, MobEffects.BLINDNESS, 2, 0); fx(e, MobEffects.DARKNESS, 2, 0); } }); }
+                case 1 -> on(p, t -> minions(p, "husk", "Assassin", t.position(), 5, 12, 1));
+                case 2 -> on(p, t -> { Vec3 c = t.position(); fx(t, MobEffects.SLOWNESS, 4, 5);
+                    for (int i = 0; i < 8; i++) { Vec3 at = ring(c, i, 8, 1.2); block(p, at, "gold_block");
+                        cleanupLater(70, () -> KitManager.run(p, "execute if block " + xyz(at) + " gold_block run setblock " + xyz(at) + " air")); }
+                    if (t instanceof ServerPlayer o) o.getCooldowns().addCooldown(new ItemStack(Items.ENDER_PEARL), 70); });
                 case 3 -> on(p, t -> { s.marked = t.getUUID(); fx(t, MobEffects.GLOWING, 8, 0); later(160, () -> s.marked = null); });
-                case 4 -> { fx(p, MobEffects.INVISIBILITY, 8, 0); fx(p, MobEffects.SPEED, 8, 3); fx(p, MobEffects.STRENGTH, 8, 3); s.execution = 160;
+                case 4 -> { fx(p, MobEffects.INVISIBILITY, 25, 0); fx(p, MobEffects.SPEED, 25, 3); fx(p, MobEffects.STRENGTH, 25, 3); s.execution = 500;
                     each(p, 25, e -> { fx(e, MobEffects.BLINDNESS, 5, 0); fx(e, MobEffects.GLOWING, 8, 0); });
-                    on(p, t -> minions(p, "husk", "Assassin", t.position(), 8, 8, 2)); }
+                    on(p, t -> minions(p, "husk", "Assassin", t.position(), 10, 25, 2)); }
             } }
             case "manepear" -> { switch (slot) {
-                case 0 -> { dash(p, 2.4, 0.15);
-                    for (int i = 1; i <= 10; i++) for (LivingEntity e : near(p, p.position().add(flat(p).scale(i)), 1.5)) {
-                        e.stopUsingItem(); hurt(p, e, 9); launch(p, e, flat(p).scale(1.5)); } }
-                case 1 -> { for (int i = -2; i <= 2; i++) { Vec3 d = p.getLookAngle().yRot(i * 0.15f);
-                        for (int n = 2; n <= 16; n += 2) { Vec3 at = p.getEyePosition().add(d.scale(n)); particles(p, "minecraft:end_rod", at, 0.05, 0.05, 3);
-                            for (LivingEntity e : near(p, at, 1.0)) { hurt(p, e, 7); launch(p, e, d.scale(1.2).add(0, 0.5, 0)); } } } }
-                case 2 -> { particles(p, "minecraft:sweep_attack", p.position().add(0, 1, 0), 3, 0.2, 30);
-                    each(p, 6, e -> { hurt(p, e, 10); launch(p, e, e.position().subtract(p.position()).normalize().add(0, 0.5, 0)); }); }
+                case 0 -> { dash(p, 2.4, 0.15); for (int i = 1; i <= 10; i++) for (LivingEntity e : near(p, p.position().add(flat(p).scale(i)), 1.5)) {
+                    e.stopUsingItem(); hurt(p, e, 14); launch(p, e, flat(p).scale(1.5)); } }
+                case 1 -> { for (int i = 0; i < 10; i++) { Vec3 from = ring(p.position().add(0, 2, 0), i, 10, 2.5);
+                    later(10 + i * 2, () -> on(p, t -> { Vec3 d = t.getEyePosition().subtract(from).normalize().scale(2.5);
+                        summon(p, "trident", from, "{Motion:[" + d.x + "," + d.y + "," + d.z + "]}"); hurt(p, t, 4); })); } }
+                case 2 -> { for (int r = 2; r <= 20; r += 2) { int radius = r; later(r / 2, () -> {
+                    for (int i = 0; i < 24; i++) vfx(p, ring(p.position().add(0, 1, 0), i, 24, radius), 0.2, 2, "flame", "sweep_attack"); }); }
+                    each(p, 20, e -> { e.igniteForSeconds(5); hurt(p, e, 14); fx(e, MobEffects.SLOWNESS, 3, 6); }); }
                 case 3 -> dash(p, -1.6, 1.0);
-                case 4 -> { Vec3 c = p.position(); rain(p, c.add(flat(p).scale(6)), 30, 20, "spectral_arrow");
-                    each(p, 20, e -> { fx(e, MobEffects.WITHER, 5, 1); hurt(p, e, 8); launch(p, e, c.subtract(e.position()).normalize().scale(1.4).add(0, 0.3, 0)); }); }
-            } }
-            case "lettuce" -> { switch (slot) {
-                case 0 -> s.tornado = 100;
-                case 1 -> { for (int i = 0; i < 3; i++) later(i * 6, () -> on(p, t -> { particles(p, "minecraft:spore_blossom_air", p.position(), 1, 1, 80);
-                        blink(p, p.position().lerp(t.position(), 0.7)); })); }
-                case 2 -> each(p, 8, e -> { block(p, e.position(), "cobweb"); fx(e, MobEffects.SLOWNESS, 3, 6); });
-                case 3 -> { Vec3 at = p.position().add(flat(p).scale(8)); particles(p, "minecraft:happy_villager", at, 2, 1, 150);
-                    for (LivingEntity e : near(p, at, 5)) { fx(e, MobEffects.NAUSEA, 6, 0); fx(e, MobEffects.BLINDNESS, 4, 0); } }
-                case 4 -> { s.tornado = 160;
-                    each(p, 18, e -> { fx(e, MobEffects.LEVITATION, 4, 2); fx(e, MobEffects.NAUSEA, 8, 0); fx(e, MobEffects.BLINDNESS, 5, 0); block(p, e.position(), "cobweb"); });
-                    for (int i = 0; i < 5; i++) particles(p, "minecraft:campfire_cosy_smoke", ring(p.position(), i, 5, 9), 2, 1, 60); }
+                case 4 -> { Vec3 c = aim(p); launch(p, p, new Vec3(0, 1.8, 0)); fx(p, MobEffects.SLOW_FALLING, 5, 0);
+                    for (int i = 0; i < 12; i++) { int n = i; later(15 + i * 3, () -> { Vec3 at = ring(c, n, 12, 6);
+                        for (int y = 0; y < 15; y++) vfx(p, at.add(0, y, 0), 0.1, 3, "end_rod");
+                        for (LivingEntity e : near(p, c, 6)) { hurt(p, e, 6); fx(e, MobEffects.SLOWNESS, 3, 3); } }); } }
             } }
             case "theo" -> { switch (slot) {
-                case 0 -> on(p, t -> { carts(p, t.position(), 3);
-                    later(4, () -> summon(p, "arrow", t.position().add(0, 3, 0), "{Fire:100s,Motion:[0.0,-2.0,0.0]}")); });
+                case 0 -> later(12, () -> { for (int i = 1; i <= 60; i++) { Vec3 at = p.getEyePosition().add(p.getLookAngle().scale(i));
+                    vfx(p, at, 0.1, 2, "electric_spark", "end_rod"); for (LivingEntity e : near(p, at, 1.2)) { e.stopUsingItem(); hurt(p, e, 14); } } });
                 case 1 -> { for (int i = -1; i <= 1; i++) { Vec3 d = p.getLookAngle().yRot(i * 0.2f).scale(1.6);
-                        summon(p, "tnt_minecart", p.getEyePosition().add(d), "{fuse:30,Motion:[" + d.x + "," + d.y + "," + d.z + "]}"); } }
+                    summon(p, "tnt_minecart", p.getEyePosition().add(d), "{fuse:30,Motion:[" + d.x + "," + d.y + "," + d.z + "]}"); } }
                 case 2 -> { dash(p, 2.6, 0.2); for (int i = 0; i < 5; i++) later(i * 2, () -> tnt(p, p.position(), 30)); }
                 case 3 -> KitManager.run(p, "execute as @e[type=tnt_minecart,distance=..25] run data merge entity @s {fuse:0}");
-                case 4 -> { each(p, 25, e -> carts(p, e.position(), 16));
-                    later(3, () -> KitManager.run(p, "execute as @e[type=tnt_minecart,distance=..30] run data merge entity @s {fuse:0}")); }
+                case 4 -> { Vec3 c = aim(p);
+                    for (int row = 0; row < 20; row++) { int x = row - 10; later(row, () -> {
+                        for (int z = -10; z < 10; z++) {
+                            summon(p, "tnt_minecart", c.add(x, 5, z), "{fuse:60}");
+                            tnt(p, c.add(x, 10, z), 70);
+                            block(p, c.add(x, 0, z), "fire");
+                        } }); }
+                    fx(p, MobEffects.STRENGTH, 20, 1); fx(p, MobEffects.SPEED, 20, 1); fx(p, MobEffects.RESISTANCE, 20, 1); }
             } }
             case "shoebilly" -> { switch (slot) {
-                case 0 -> rain(p, aim(p), 12, 3, "arrow");
-                case 1 -> { each(p, 7, e -> launch(p, e, e.position().subtract(p.position()).normalize().add(0, 0.6, 0)));
-                    particles(p, "minecraft:gust", p.position(), 1, 1, 15); launch(p, p, new Vec3(0, 2.0, 0)); }
+                case 0 -> { if (p.isFallFlying()) { launch(p, p, p.getLookAngle().scale(3)); vfx(p, p.position(), 2, 60, "cloud", "gust");
+                    each(p, 8, e -> fx(e, MobEffects.BLINDNESS, 3, 0)); } }
+                case 1 -> { each(p, 7, e -> launch(p, e, e.position().subtract(p.position()).normalize().add(0, 0.6, 0))); launch(p, p, new Vec3(0, 2.0, 0)); }
                 case 2 -> on(p, t -> { launch(p, p, t.position().subtract(p.position()).normalize().scale(2.5));
-                    later(10, () -> { particles(p, "minecraft:gust", p.position(), 2, 0.5, 20); each(p, 5, e -> { hurt(p, e, 9); launch(p, e, new Vec3(0, 0.9, 0)); }); }); });
-                case 3 -> { s.shield = 3; later(80, () -> s.shield = 0); particles(p, "minecraft:end_rod", p.position().add(0, 1, 0), 1.2, 0.8, 60); }
-                case 4 -> { launch(p, p, new Vec3(0, 3.0, 0));
-                    later(30, () -> { for (LivingEntity e : near(p, p.position(), 50).stream().limit(8).toList()) rain(p, e.position(), 5, 1, "arrow");
-                        on(p, t -> blink(p, t.position().add(0, 8, 0))); }); }
+                    later(10, () -> each(p, 5, e -> { hurt(p, e, 9); launch(p, e, new Vec3(0, 0.9, 0)); })); });
+                case 3 -> { launch(p, p, new Vec3(0, 2.0, 0)); later(12, p::startFallFlying); }
+                case 4 -> { s.vortex = 600; p.getAbilities().mayfly = true; p.onUpdateAbilities(); }
             } }
             default -> {}
         }
+    }
+
+    // hold the target's totem back for 1.5s, then return it
+    static void stashTotem(LivingEntity e) {
+        for (InteractionHand hand : InteractionHand.values()) {
+            ItemStack held = e.getItemInHand(hand);
+            if (!held.is(Items.TOTEM_OF_UNDYING)) continue;
+            ItemStack saved = held.copy();
+            e.setItemInHand(hand, ItemStack.EMPTY);
+            cleanupLater(30, () -> {
+                if (e.getItemInHand(hand).isEmpty()) e.setItemInHand(hand, saved);
+                else if (e instanceof ServerPlayer o) o.getInventory().add(saved);
+            });
+        }
+    }
+
+    // True Invisibility: other players receive empty equipment
+    static void showGear(ServerPlayer p, boolean hide) {
+        List<Pair<EquipmentSlot, ItemStack>> gear = new ArrayList<>();
+        for (EquipmentSlot slot : new EquipmentSlot[]{EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND,
+                EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET})
+            gear.add(Pair.of(slot, hide ? ItemStack.EMPTY : p.getItemBySlot(slot).copy()));
+        for (ServerPlayer o : ((ServerLevel) p.level()).players())
+            if (o != p) o.connection.send(new ClientboundSetEquipmentPacket(p.getId(), gear));
+    }
+
+    // timed effects
+    static void tick(ServerPlayer p, State s) {
+        boolean hide = p.isInvisible() && (s.kit.equals("ashswagg") || s.kit.equals("spoke"));
+        if (hide && now % 2 == 0) showGear(p, true);
+        if (!hide && s.hidden) showGear(p, false);
+        s.hidden = hide;
+        // totem pop: a held totem vanished at very low health
+        int totems = 0;
+        for (InteractionHand hand : InteractionHand.values())
+            if (p.getItemInHand(hand).is(Items.TOTEM_OF_UNDYING)) totems++;
+        if (totems < s.totems && p.getHealth() <= 2) {
+            if (s.kit.equals("parrot")) { fx(p, MobEffects.SPEED, 3, 2); fx(p, MobEffects.RESISTANCE, 3, 2); }
+            if (s.kit.equals("clown")) { p.heal(8); fx(p, MobEffects.SPEED, 8, 1); }
+        }
+        s.totems = totems;
+        if (s.kit.equals("manepear"))
+            p.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.ENTITY_INTERACTION_RANGE)
+                .setBaseValue(p.getMainHandItem().is(Items.NETHERITE_SPEAR) ? 5 : 3);
+        if (s.reign > 0 && s.arenaTicks > 0) near(p, s.arena, s.arenaRadius).forEach(Powers::stashTotem);
+        if (s.resonance > 0) s.resonance--;
+        if (s.launched > 0) s.launched--;
+        if ((s.overdrive > 0 && --s.overdrive == 0) || (s.vortex > 0 && --s.vortex == 0)) {
+            p.getAbilities().mayfly = p.isCreative();
+            if (!p.isCreative()) p.getAbilities().flying = false;
+            p.onUpdateAbilities();
+        }
+        if (s.god > 0 && --s.god == 0) p.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH).setBaseValue(20);
+        if (s.reign > 0) s.reign--;
+        if (s.dome > 0) { s.dome--; fx(p, MobEffects.RESISTANCE, 1, 2); }
+        if (s.kit.equals("parrot") && p.getHealth() <= 6 && s.launched == 0) {
+            s.launched = 600; launch(p, p, new Vec3(0, 2.0, 0)); vfx(p, p.position(), 3, 80, "firework", "cherry_leaves");
+            each(p, 8, e -> { fx(e, MobEffects.SLOWNESS, 4, 2); fx(e, MobEffects.NAUSEA, 4, 0); });
+        }
+        if (s.kit.equals("shoebilly")) {
+            s.still = p.getDeltaMovement().horizontalDistanceSqr() < 0.001 && p.onGround() ? s.still + 1 : 0;
+            if (s.still >= 30) fx(p, MobEffects.INVISIBILITY, 1, 0);
+        }
+        if (now % 5 != 0) return;
+        Vec3 c = p.position().add(0, 1, 0);
+        for (int i = 0; i < 16; i++) {
+            if (s.dome > 0) vfx(p, ring(c, i, 16, 2.5), 0.1, 2, "flame", "end_rod");
+            if (s.reign > 0) vfx(p, ring(c.add(0, 4, 0), i, 16, 15), 0.5, 3, "crimson_spore");
+            if (s.vortex > 0) vfx(p, ring(c.add(0, i * 0.6, 0), i + now / 5, 8, 2 + i * 0.35), 0.2, 4, "cloud", "gust");
+        }
+        if (s.overdrive > 0) vfx(p, c, 0.5, 12, "end_rod", "witch");
+        if (s.god > 0) { block(p, p.position(), "fire"); vfx(p, c, 0.8, 15, "flame", "lava"); }
+        if (s.vortex > 0 && now % 10 == 0) each(p, 8, e -> { hurt(p, e, 3);
+            launch(p, e, now % 40 == 0 ? e.position().subtract(p.position()).normalize().scale(1.5).add(0, 0.6, 0)
+                : p.position().subtract(e.position()).normalize().scale(0.6).add(0, 0.7, 0)); });
     }
 }

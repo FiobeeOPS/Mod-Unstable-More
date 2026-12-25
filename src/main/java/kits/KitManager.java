@@ -31,16 +31,22 @@ public final class KitManager {
         String[] extra = {",respiration:3,aqua_affinity:1", "", ",swift_sneak:3", ",feather_falling:4,depth_strider:3,soul_speed:3"};
         for (int i = 0; i < 4; i++) {
             String[] t = trims[i].split(":");
+            String trim = t.length < 2 ? "" : ",trim={pattern:'" + t[0] + "',material:'" + t[1] + "'}";
             run(p, "item replace entity @s armor." + slots[i] + " with netherite_" + pieces[i] + "[enchantments={" + BASE
-                + (maceUser ? "" : ",blast_protection:4") + extra[i] + "},trim={pattern:'" + t[0] + "',material:'" + t[1] + "'}]");
+                + (maceUser ? "" : ",blast_protection:4") + extra[i] + "}" + trim + "]");
         }
+        run(p, "give @s elytra[enchantments={unbreaking:3,mending:1}] 1");
+        run(p, "give @s firework_rocket[fireworks={flight_duration:3}] 320");
         for (String entry : kit.items()) {
             var m = entry.matches("\\d+\\*.*") ? entry.split("\\*", 2) : new String[]{"1", entry};
             int count = Integer.parseInt(m[0]);
             // potions do not stack, so give them one at a time
-            if (m[1].startsWith("potion")) for (int i = 0; i < count; i++) run(p, "give @s " + m[1] + " 1");
+            // stack potions and carts so the full counts fit
+            if (m[1].startsWith("splash_potion")) run(p, "give @s " + m[1].substring(0, m[1].length() - 1) + ",max_stack_size=" + count + "] " + count);
+            else if (m[1].equals("tnt_minecart")) run(p, "give @s tnt_minecart[max_stack_size=64] " + count);
             else run(p, "give @s " + m[1] + " " + count);
         }
+        run(p, "give @s nether_star[custom_data={us_rod:'selector'},custom_name='Unstable Kit Selector'] 1");
         PowerManager.setKit(p, id);
         p.sendSystemMessage(net.minecraft.network.chat.Component.literal(kit.name() + " equipped"));
         run(p, "playsound minecraft:entity.player.levelup player @s");

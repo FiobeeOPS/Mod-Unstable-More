@@ -25,6 +25,9 @@ import net.minecraft.world.phys.Vec3;
 public final class PowerManager {
     static final class State {
         String kit;
+        int totems;
+        boolean hidden, breakNow;
+        int resonance, overdrive, dome, god, reign, vortex, still, launched;
         Vec3 arena;
         double arenaRadius;
         int arenaTicks, lifesteal, execution, tornado, shield, combo, comboAt;
@@ -33,11 +36,12 @@ public final class PowerManager {
         double fall;
         int overclock, braced;
     }
-    private record Task(int at, Runnable run) {}
+    private record Task(int at, Runnable run, UUID owner, boolean cleanup) {}
+    static UUID current;
     private static final Map<UUID, State> STATES = new HashMap<>();
     private static final List<Task> TASKS = new ArrayList<>();
     private static final List<PrimedTnt> TNT = new ArrayList<>();
-    private static int now;
+    static int now;
 
     static void setKit(ServerPlayer p, String id) {
         State s = new State();
@@ -50,18 +54,29 @@ public final class PowerManager {
         return e != null && e.getName().getString().startsWith(p.getScoreboardName() + "'s ");
     }
     static void clear(ServerPlayer p) {
+        p.getAttribute(Attributes.ENTITY_INTERACTION_RANGE).setBaseValue(3);
+        var mine = TASKS.stream().filter(t -> p.getUUID().equals(t.owner())).toList();
+        TASKS.removeAll(mine);
+        mine.stream().filter(Task::cleanup).forEach(t -> t.run().run());
+        KitManager.run(p, "kill @e[name=\"" + p.getScoreboardName() + "'s Minion\"]");
+        for (var e : p.level().getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(128), e -> isMinion(p, e))) e.discard();
+        p.getAttribute(Attributes.MAX_HEALTH).setBaseValue(20);
+        p.getAbilities().mayfly = p.isCreative() || p.isSpectator();
+        if (!p.getAbilities().mayfly) p.getAbilities().flying = false;
+        p.onUpdateAbilities();
         STATES.remove(p.getUUID());
         p.getAttribute(Attributes.KNOCKBACK_RESISTANCE).setBaseValue(0);
         p.getAttribute(Attributes.EXPLOSION_KNOCKBACK_RESISTANCE).setBaseValue(0);
     }
-    static void later(int ticks, Runnable r) { TASKS.add(new Task(now + ticks, r)); }
+    static void later(int ticks, Runnable r) { TASKS.add(new Task(now + ticks, r, current, false)); }
+    static void cleanupLater(int ticks, Runnable r) { TASKS.add(new Task(now + ticks, r, current, true)); }
 
     public static void init() {
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             now++;
             var due = TASKS.stream().filter(t -> t.at() <= now).toList();
             TASKS.removeAll(due);
-            due.forEach(t -> t.run().run());
+            due.forEach(t -> { current = t.owner(); t.run().run(); });
             for (ServerPlayer p : server.getPlayerList().getPlayers()) {
                 State s = STATES.get(p.getUUID());
                 if (s != null) tick(p, s);
@@ -83,6 +98,7 @@ public final class PowerManager {
         // on-hit passives, applied one tick after the hit
         AttackEntityCallback.EVENT.register((player, level, hand, target, hitResult) -> {
             if (!(player instanceof ServerPlayer p) || !(target instanceof LivingEntity e)) return InteractionResult.PASS;
+            current = p.getUUID();
             State s = STATES.get(p.getUUID());
             if (s == null || isMinion(p, e)) return InteractionResult.PASS;
             float bonus = 0;
@@ -97,16 +113,20 @@ public final class PowerManager {
             if (s.kit.equals("ashswagg") && (p.isInvisible() || p.getLookAngle().dot(e.getLookAngle()) > 0.5)) bonus = s.execution > 0 ? 10 : 5;
             if (e.getUUID().equals(s.marked)) bonus += 4;
             if (s.kit.equals("manepear") && p.distanceTo(e) > 3.5) { bonus = 4; launch(p, e, Powers.flat(p).scale(0.8).add(0, 0.3, 0)); }
-            if (s.breaker) { s.breaker = false; bonus += 6; launch(p, e, Powers.flat(p).scale(1.8).add(0, 0.5, 0)); }
+            if (s.breaker) { s.breaker = false; s.breakNow = true; bonus += 6; launch(p, e, Powers.flat(p).scale(1.8).add(0, 0.5, 0)); }
             if (s.lifesteal > 0) p.heal(2);
+            if (s.reign > 0) Powers.blast(p, e);
+            if (s.god > 0) Powers.each(p, 5, o -> launch(p, o, o.position().subtract(p.position()).normalize().add(0, 0.4, 0)));
+            if (s.kit.equals("clown") && s.breakNow) { s.breakNow = false; Powers.stashTotem(e); }
             float extra = bonus;
-                        if (extra > 0) later(11, () -> Powers.hurt(p, e, extra));
+            if (extra > 0) later(11, () -> Powers.hurt(p, e, extra));
             return InteractionResult.PASS;
         });
         // Bloodthirst: kills heal ClownPierce
         ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> {
             if (source.getEntity() instanceof ServerPlayer p && STATES.get(p.getUUID()) instanceof State s && s.kit.equals("clown")) {
                 p.heal(8);
+                if (s.reign > 0) s.reign += 80;
                 Powers.fx(p, MobEffects.SPEED, 8, 1);
             }
         });
@@ -114,7 +134,12 @@ public final class PowerManager {
             var data = player.getItemInHand(hand).get(DataComponents.CUSTOM_DATA);
             if (data == null || !data.copyTag().contains("us_rod")) return InteractionResult.PASS;
             if (!(player instanceof ServerPlayer p)) return InteractionResult.PASS;
+            if (data.copyTag().getStringOr("us_rod", "").equals("selector")) {
+                net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.send(p, new OpenMenuPacket(""));
+                return InteractionResult.SUCCESS;
+            }
             if (!STATES.containsKey(p.getUUID())) return InteractionResult.PASS;
+            current = p.getUUID();
             Vec3 hit = p.pick(100, 1f, false).getLocation();
             String rod = data.copyTag().getStringOr("us_rod", "");
             if (rod.equals("wolf")) Powers.minions(p, "wolf", "Pack", p.position(), 4, 15, 1);
@@ -183,6 +208,7 @@ public final class PowerManager {
             if (s.arenaTicks % 5 == 0) for (int i = 0; i < 24; i++)
                 particles(p, "minecraft:flame", Powers.ring(s.arena, i, 24, s.arenaRadius), 0.1, 0.5, 2);
         }
+        Powers.tick(p, s);
         if (now % 10 == 0) switch (s.kit) {
             case "flame" -> Powers.fx(p, MobEffects.FIRE_RESISTANCE, 2, 0);
             case "spoke" -> {
@@ -198,7 +224,6 @@ public final class PowerManager {
             case "manepear" -> { if (p.getMainHandItem().is(Items.NETHERITE_SPEAR)) Powers.fx(p, MobEffects.SPEED, 1, 0); }
             default -> {}
         }
-        if (isMaceUser(s.kit) && !p.onGround() && (p.fallDistance >= 1.5 || p.isFallFlying() || p.getDeltaMovement().y > 0.5)) autoSwap(p);
         if (s.kit.equals("shoebilly") && p.isFallFlying()) Powers.fx(p, MobEffects.SPEED, 1, 1);
         if (!s.kit.equals("wemmbu")) return;
         // Gravity Slam
@@ -234,7 +259,9 @@ public final class PowerManager {
     public static void activate(ServerPlayer p, int slot) {
         State s = STATES.get(p.getUUID());
         if (s == null || p.isSpectator()) return;
-        if (slot < 5 && !s.kit.equals("wemmbu")) { Powers.use(p, s, slot); return; }
+        current = p.getUUID();
+        if (slot < 5) { Powers.use(p, s, slot); return; }
+        if (s.overdrive > 0) Powers.slash(p, 6, 0.3, 10);
         switch (slot) {
             case 0 -> { // R: Orbital Strike
                 Vec3 hit = p.pick(100, 1f, false).getLocation();
@@ -269,8 +296,8 @@ public final class PowerManager {
                 p.addEffect(new MobEffectInstance(MobEffects.HASTE, 200, 3));
             }
             case 5 -> { // Mace Click Aura
-                if (p.getMainHandItem().is(Items.MACE) && p.fallDistance > 1.5)
-                    nearest(p, 6).ifPresent(p::attack);
+                if (isMaceUser(s.kit) && p.getMainHandItem().is(Items.MACE))
+                    nearest(p, 6.5).ifPresent(e -> Powers.smash(p, s, e));
             }
             default -> {}
         }
@@ -296,20 +323,5 @@ public final class PowerManager {
             if (i % 4 == 0)
                 KitManager.run(p, String.format(Locale.ROOT, "summon lightning_bolt %.2f %.2f %.2f", at.x, at.y, at.z));
         }
-    }
-
-    // While airborne, swap a held netherite sword for the best mace
-    private static void autoSwap(ServerPlayer p) {
-        if (!p.getMainHandItem().is(Items.NETHERITE_SWORD)) return;
-        var inv = p.getInventory();
-        int found = -1;
-        for (int i = 0; i < 9; i++) {
-            var stack = inv.getItem(i);
-            if (!stack.is(Items.MACE)) continue;
-            if (found < 0 || stack.getHoverName().getString().equals("Burst")) found = i;
-        }
-        if (found < 0) return;
-        inv.setSelectedSlot(found);
-        p.connection.send(new ClientboundSetHeldSlotPacket(found));
     }
 }
