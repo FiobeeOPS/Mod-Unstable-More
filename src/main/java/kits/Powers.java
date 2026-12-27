@@ -278,17 +278,23 @@ final class Powers {
         cleanupLater(400, () -> removeBeam(p, tag));
         ServerLevel level = (ServerLevel) p.level();
         BlockPos mid = BlockPos.containing(at);
-        // the beam wipes its whole 20x20 column, from the build limit to 8 blocks below impact (one row per tick)
-        for (int i = 0; i <= 20; i++) {
-            int x = i - 10;
+        // round bowl, 40 wide and about 12 deep, cleared up to the build limit (one row per tick)
+        for (int i = 0; i <= 44; i++) {
+            int x = i - 22;
             later(i, () -> {
-                for (int z = -10; z <= 10; z++)
-                    for (int y = level.getMaxY(); y >= mid.getY() - 8; y--)
+                for (int z = -22; z <= 22; z++) {
+                    // random edge and floor so it does not look cut out
+                    double edge = 20 + Math.random() * 2 - 1;
+                    double d = Math.sqrt(x * x + z * z) / edge;
+                    if (d > 1) continue;
+                    int floor = mid.getY() - (int) Math.round(12 * (1 - d * d) + Math.random() * 1.5);
+                    for (int y = level.getMaxY(); y > floor; y--)
                         erase(level, new BlockPos(mid.getX() + x, y, mid.getZ() + z));
+                }
             });
         }
         // then a blast wave flattens everything above impact height, out to 50x50
-        for (int r = 11; r <= 25; r++) {
+        for (int r = 21; r <= 25; r++) {
             int radius = r;
             later(r, () -> {
                 for (int i = 0; i < radius * 9; i++) {
