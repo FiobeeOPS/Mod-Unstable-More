@@ -5,7 +5,10 @@ import static kits.PowerManager.*;
 import java.util.*;
 import java.util.function.Consumer;
 import com.mojang.datafixers.util.Pair;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -125,12 +128,13 @@ final class Powers {
                 case 1 -> launch(p, p, new Vec3(0, 2.4, 0));
                 case 2 -> s.resonance = 6000;
                 case 3 -> { s.overdrive = 1200; p.getAbilities().mayfly = true; p.onUpdateAbilities(); fx(p, MobEffects.HASTE, 60, 9); }
-                case 4 -> { Vec3 a = p.position(), b = aim(p);
-                    for (Vec3 c : new Vec3[]{a, b}) {
-                        for (int y = 0; y < 30; y += 3) vfx(p, c.add(0, y, 0), 5, 25, "end_rod", "flash", "firework", "cloud", "white_ash");
-                        vfx(p, c.add(0, 1, 0), 6, 8, "sonic_boom");
-                        ServerLevel level = (ServerLevel) p.level();
-                        for (LivingEntity e : near(p, c, 10)) e.hurtServer(level, level.damageSources().fellOutOfWorld(), 60); } }
+                case 4 -> { // True Orbital Cannon: 20 s sustained beam
+                    s.beam = 400;
+                    s.beamA = aim(p);
+                    Vec3 lock = nearest(p, 32).map(e -> e.position()).orElse(null);
+                    s.beamB = lock != null && lock.distanceTo(s.beamA) > 8 ? lock : null;
+                    KitManager.run(p, "playsound minecraft:block.beacon.activate master @a ~ ~ ~ 4 0.5");
+                }
             } }
             case "flame" -> { switch (slot) {
                 case 0 -> on(p, t -> { carts(p, t.position(), 3);
@@ -250,6 +254,67 @@ final class Powers {
             if (o != p) o.connection.send(new ClientboundSetEquipmentPacket(p.getId(), gear));
     }
 
+    private static final String[] WHITE = {"flash{color:[1.0,1.0,1.0,1.0]}", "cloud", "white_ash", "poof", "firework", "end_rod"};
+    private static final String[] DARK = {"squid_ink", "large_smoke", "dust{color:[0.0,0.0,0.0],scale:4}"};
+
+    static void orbital(ServerPlayer p, Vec3 c, int t) {
+        // solid white pillar, y+120 down to the ground
+        for (int y = 0; y <= 120; y += 6) {
+            particles(p, "minecraft:end_rod", c.add(0, y, 0), 1.6, 2.5, 30);
+            particles(p, "minecraft:" + WHITE[(y / 6 + t) % WHITE.length], c.add(0, y, 0), 1.8, 2.5, y % 24 == 0 ? 6 : 30);
+        }
+        // black rings that expand and swirl at the base
+        if (t % 3 == 0) {
+            double r = 3 + (t % 36) / 2.0;
+            for (int i = 0; i < 28; i++)
+                particles(p, "minecraft:" + DARK[(i + t) % DARK.length], ring(c.add(0, 1, 0), i * 2 + t / 3, 56, r), 0.6, 0.4, 8);
+            for (int i = 0; i < 6; i++) {
+                Vec3 at = ring(c.add(0, 1.5, 0), i * 4 + t / 3, 24, 7);
+                particles(p, "minecraft:campfire_cosy_smoke", at, 1.5, 1, 4);
+                particles(p, "minecraft:sculk_soul", at, 1.5, 1, 3);
+            }
+        }
+        if (t % 10 != 0) return;
+        particles(p, "minecraft:sonic_boom", c.add(0, 1, 0), 4, 1, 6);
+        particles(p, "minecraft:gust_emitter_large", c.add(0, 1, 0), 5, 0.5, 3);
+        ServerLevel level = (ServerLevel) p.level();
+        // near() never includes Wemmbu, so he takes no damage or knockback
+        for (LivingEntity e : near(p, c, 10)) {
+            if (e instanceof ServerPlayer o && o.isCreative()) continue;
+            e.hurtServer(level, level.damageSources().fellOutOfWorld(), 12);
+            Vec3 out = new Vec3(e.getX() - c.x, 0, e.getZ() - c.z).normalize();
+            launch(p, e, out.scale(1.4).add(0, 0.9, 0));
+        }
+        if (t % 20 == 0) crater(level, c, Math.min(8, 2 + (400 - t) / 50));
+    }
+
+    // bowl-shaped crater; leaves bedrock and blocks such as chests alone
+    static void crater(ServerLevel level, Vec3 c, int depth) {
+        BlockPos mid = BlockPos.containing(c);
+        for (int x = -10; x <= 10; x++)
+            for (int z = -10; z <= 10; z++) {
+                if (x * x + z * z > 100) continue;
+                int deep = (int) Math.round(depth * (1 - (x * x + z * z) / 100.0));
+                for (int y = 2; y >= -deep; y--) {
+                    BlockPos pos = mid.offset(x, y, z);
+                    var state = level.getBlockState(pos);
+                    if (state.isAir() || state.hasBlockEntity() || state.getDestroySpeed(level, pos) < 0) continue;
+                    level.setBlockAndUpdate(pos, Blocks.AIR.defaultBlockState());
+                }
+            }
+    }
+
+    // real fire at FlameFrags' feet: air only, never on flammable ground
+    static void fireWalk(ServerPlayer p) {
+        ServerLevel level = (ServerLevel) p.level();
+        for (BlockPos pos : new BlockPos[]{p.blockPosition(), BlockPos.containing(p.position().subtract(flat(p)))}) {
+            var ground = level.getBlockState(pos.below());
+            if (level.getBlockState(pos).is(Blocks.AIR) && !ground.ignitedByLava()
+                    && ground.isFaceSturdy(level, pos.below(), Direction.UP))
+                level.setBlockAndUpdate(pos, Blocks.FIRE.defaultBlockState());
+        }
+    }
+
     // timed effects
     static void tick(ServerPlayer p, State s) {
         boolean hide = p.isInvisible() && (s.kit.equals("ashswagg") || s.kit.equals("spoke"));
@@ -269,6 +334,16 @@ final class Powers {
             p.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.ENTITY_INTERACTION_RANGE)
                 .setBaseValue(p.getMainHandItem().is(Items.NETHERITE_SPEAR) ? 5 : 3);
         if (s.reign > 0 && s.arenaTicks > 0) near(p, s.arena, s.arenaRadius).forEach(Powers::stashTotem);
+        if (s.beam > 0) {
+            s.beam--;
+            orbital(p, s.beamA, s.beam);
+            if (s.beamB != null) orbital(p, s.beamB, s.beam);
+        }
+        if (s.kit.equals("flame") && (s.god > 0 || s.lifesteal > 0)) {
+            fx(p, MobEffects.FIRE_RESISTANCE, 3, 0);
+            fireWalk(p);
+            if (now % 3 == 0) vfx(p, p.position().add(0, 0.3, 0), 0.6, 4, "flame", "lava", "soul_fire_flame");
+        }
         if (s.resonance > 0) s.resonance--;
         if (s.launched > 0) s.launched--;
         if ((s.overdrive > 0 && --s.overdrive == 0) || (s.vortex > 0 && --s.vortex == 0)) {
@@ -295,7 +370,7 @@ final class Powers {
             if (s.vortex > 0) vfx(p, ring(c.add(0, i * 0.6, 0), i + now / 5, 8, 2 + i * 0.35), 0.2, 4, "cloud", "gust");
         }
         if (s.overdrive > 0) vfx(p, c, 0.5, 12, "end_rod", "witch");
-        if (s.god > 0) { block(p, p.position(), "fire"); vfx(p, c, 0.8, 15, "flame", "lava"); }
+        if (s.god > 0) { vfx(p, c, 0.8, 15, "flame", "lava"); }
         if (s.vortex > 0 && now % 10 == 0) each(p, 8, e -> { hurt(p, e, 3);
             launch(p, e, now % 40 == 0 ? e.position().subtract(p.position()).normalize().scale(1.5).add(0, 0.6, 0)
                 : p.position().subtract(e.position()).normalize().scale(0.6).add(0, 0.7, 0)); });

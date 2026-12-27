@@ -25,6 +25,8 @@ import net.minecraft.world.phys.Vec3;
 public final class PowerManager {
     static final class State {
         String kit;
+        Vec3 beamA, beamB;
+        int beam;
         int totems;
         boolean hidden, breakNow;
         int resonance, overdrive, dome, god, reign, vortex, still, launched;
