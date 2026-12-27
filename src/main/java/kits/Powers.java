@@ -129,10 +129,10 @@ final class Powers {
                 case 2 -> s.resonance = 6000;
                 case 3 -> { s.overdrive = 1200; p.getAbilities().mayfly = true; p.onUpdateAbilities(); fx(p, MobEffects.HASTE, 60, 9); }
                 case 4 -> { // True Orbital Cannon: 20 s sustained beam
-                    s.beam = 400;
-                    s.beamA = aim(p);
+                    Vec3 hit = aim(p);
                     Vec3 lock = nearest(p, 32).map(e -> e.position()).orElse(null);
-                    s.beamB = lock != null && lock.distanceTo(s.beamA) > 8 ? lock : null;
+                    addBeam(p, s, hit);
+                    if (lock != null && lock.distanceTo(hit) > 20) addBeam(p, s, lock);
                     KitManager.run(p, "playsound minecraft:block.beacon.activate master @a ~ ~ ~ 4 0.5");
                 }
             } }
@@ -257,19 +257,46 @@ final class Powers {
     private static final String[] WHITE = {"flash{color:[1.0,1.0,1.0,1.0]}", "cloud", "white_ash", "poof", "firework", "end_rod"};
     private static final String[] DARK = {"squid_ink", "large_smoke", "dust{color:[0.0,0.0,0.0],scale:4}"};
 
+    record Beam(Vec3 at, int end, String tag) {}
+    private static int beamCount;
+
+    static void addBeam(ServerPlayer p, State s, Vec3 at) {
+        // keep at most 10 running so spamming does not freeze the game
+        if (s.beams.size() >= 10) removeBeam(p, s.beams.remove(0).tag());
+        String tag = "usbeam" + p.getId() + "_" + (beamCount++);
+        s.beams.add(new Beam(at, now + 400, tag));
+        double height = ((ServerLevel) p.level()).getMaxY() + 1 - at.y;
+        if (height > 0) {
+            // solid white core inside a glassy 20x20 shell
+            pillar(p, tag, at, "white_concrete", 14, height);
+            pillar(p, tag, at, "white_stained_glass", 20, height);
+        }
+        cleanupLater(400, () -> removeBeam(p, tag));
+    }
+
+    static void pillar(ServerPlayer p, String tag, Vec3 at, String block, int width, double height) {
+        summon(p, "item_display", at.add(0, height / 2, 0), String.format(Locale.ROOT,
+            "{Tags:[\"usbeam\",\"%s\"],item:{id:\"minecraft:%s\",count:1},brightness:{sky:15,block:15},view_range:20f,"
+            + "transformation:{left_rotation:[0f,0f,0f,1f],right_rotation:[0f,0f,0f,1f],translation:[0f,0f,0f],scale:[%df,%.1ff,%df]}}",
+            tag, block, width, height, width));
+    }
+
+    static void removeBeam(ServerPlayer p, String tag) { KitManager.run(p, "kill @e[type=item_display,tag=" + tag + "]"); }
+
     static void orbital(ServerPlayer p, Vec3 c, int t) {
-        // solid white pillar, y+120 down to the ground
-        for (int y = 0; y <= 120; y += 6) {
-            particles(p, "minecraft:end_rod", c.add(0, y, 0), 1.6, 2.5, 30);
-            particles(p, "minecraft:" + WHITE[(y / 6 + t) % WHITE.length], c.add(0, y, 0), 1.8, 2.5, y % 24 == 0 ? 6 : 30);
+        // sparkle around the pillar, all the way to the build limit
+        int top = ((ServerLevel) p.level()).getMaxY() + 1 - (int) c.y;
+        for (int y = t % 4 * 4; y <= top; y += 16) {
+            particles(p, "minecraft:end_rod", c.add(0, y, 0), 7, 4, 16);
+            if (t % 8 == 0) particles(p, "minecraft:flash{color:[1.0,1.0,1.0,1.0]}", c.add(0, y, 0), 7, 4, 3);
         }
         // black rings that expand and swirl at the base
         if (t % 3 == 0) {
-            double r = 3 + (t % 36) / 2.0;
+            double r = 11 + (t % 36) / 2.0;
             for (int i = 0; i < 28; i++)
                 particles(p, "minecraft:" + DARK[(i + t) % DARK.length], ring(c.add(0, 1, 0), i * 2 + t / 3, 56, r), 0.6, 0.4, 8);
             for (int i = 0; i < 6; i++) {
-                Vec3 at = ring(c.add(0, 1.5, 0), i * 4 + t / 3, 24, 7);
+                Vec3 at = ring(c.add(0, 1.5, 0), i * 4 + t / 3, 24, 13);
                 particles(p, "minecraft:campfire_cosy_smoke", at, 1.5, 1, 4);
                 particles(p, "minecraft:sculk_soul", at, 1.5, 1, 3);
             }
@@ -334,11 +361,8 @@ final class Powers {
             p.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.ENTITY_INTERACTION_RANGE)
                 .setBaseValue(p.getMainHandItem().is(Items.NETHERITE_SPEAR) ? 5 : 3);
         if (s.reign > 0 && s.arenaTicks > 0) near(p, s.arena, s.arenaRadius).forEach(Powers::stashTotem);
-        if (s.beam > 0) {
-            s.beam--;
-            orbital(p, s.beamA, s.beam);
-            if (s.beamB != null) orbital(p, s.beamB, s.beam);
-        }
+        s.beams.removeIf(beam -> beam.end() <= now);
+        for (Beam beam : s.beams) orbital(p, beam.at(), beam.end() - now);
         if (s.kit.equals("flame") && (s.god > 0 || s.lifesteal > 0)) {
             fx(p, MobEffects.FIRE_RESISTANCE, 3, 0);
             fireWalk(p);
