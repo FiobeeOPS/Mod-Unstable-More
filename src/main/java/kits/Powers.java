@@ -8,6 +8,10 @@ import com.mojang.datafixers.util.Pair;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
+import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
+import net.minecraft.world.entity.Display;
+import net.minecraft.world.entity.item.FallingBlockEntity;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket;
 import net.minecraft.world.InteractionHand;
@@ -272,6 +276,36 @@ final class Powers {
             pillar(p, tag, at, "white_stained_glass", 20, height);
         }
         cleanupLater(400, () -> removeBeam(p, tag));
+        ServerLevel level = (ServerLevel) p.level();
+        BlockPos mid = BlockPos.containing(at);
+        // the beam wipes its whole 20x20 column, from the build limit to 8 blocks below impact (one row per tick)
+        for (int i = 0; i <= 20; i++) {
+            int x = i - 10;
+            later(i, () -> {
+                for (int z = -10; z <= 10; z++)
+                    for (int y = level.getMaxY(); y >= mid.getY() - 8; y--)
+                        erase(level, new BlockPos(mid.getX() + x, y, mid.getZ() + z));
+            });
+        }
+        // then a blast wave flattens everything above impact height, out to 50x50
+        for (int r = 11; r <= 25; r++) {
+            int radius = r;
+            later(r, () -> {
+                for (int i = 0; i < radius * 9; i++) {
+                    BlockPos col = BlockPos.containing(ring(at, i, radius * 9, radius));
+                    for (int y = 40; y >= 0; y--) {
+                        BlockPos pos = col.above(y);
+                        var state = level.getBlockState(pos);
+                        // fling some of the surface as flying debris
+                        if (y == 0 && i % 8 == 0 && !state.isAir() && !state.hasBlockEntity() && state.getDestroySpeed(level, pos) >= 0) {
+                            var debris = FallingBlockEntity.fall(level, pos, state);
+                            debris.setDeltaMovement(new Vec3(pos.getX() - at.x, 0, pos.getZ() - at.z).normalize().scale(1.2).add(0, 1.0, 0));
+                        } else erase(level, pos);
+                    }
+                }
+                for (int i = 0; i < 12; i++) particles(p, "minecraft:explosion_emitter", ring(at.add(0, 2, 0), i, 12, radius), 0.5, 0.5, 1);
+            });
+        }
     }
 
     static void pillar(ServerPlayer p, String tag, Vec3 at, String block, int width, double height) {
@@ -292,7 +326,7 @@ final class Powers {
         }
         // black rings that expand and swirl at the base
         if (t % 3 == 0) {
-            double r = 11 + (t % 36) / 2.0;
+            double r = 11 + (t % 36) * 0.4;
             for (int i = 0; i < 28; i++)
                 particles(p, "minecraft:" + DARK[(i + t) % DARK.length], ring(c.add(0, 1, 0), i * 2 + t / 3, 56, r), 0.6, 0.4, 8);
             for (int i = 0; i < 6; i++) {
@@ -302,33 +336,25 @@ final class Powers {
             }
         }
         if (t % 10 != 0) return;
-        particles(p, "minecraft:sonic_boom", c.add(0, 1, 0), 4, 1, 6);
-        particles(p, "minecraft:gust_emitter_large", c.add(0, 1, 0), 5, 0.5, 3);
+        particles(p, "minecraft:sonic_boom", c.add(0, 1, 0), 12, 1, 20);
+        particles(p, "minecraft:gust_emitter_large", c.add(0, 1, 0), 15, 1, 12);
         ServerLevel level = (ServerLevel) p.level();
-        // near() never includes Wemmbu, so he takes no damage or knockback
-        for (LivingEntity e : near(p, c, 10)) {
-            if (e instanceof ServerPlayer o && o.isCreative()) continue;
-            e.hurtServer(level, level.damageSources().fellOutOfWorld(), 12);
-            Vec3 out = new Vec3(e.getX() - c.x, 0, e.getZ() - c.z).normalize();
-            launch(p, e, out.scale(1.4).add(0, 0.9, 0));
+        // throw every entity within 50x50 except Wemmbu
+        var area = new AABB(c.x - 25, c.y - 20, c.z - 25, c.x + 25, c.y + 60, c.z + 25);
+        for (var e : level.getEntities(p, area)) {
+            if (e instanceof Display || e instanceof ServerPlayer o && (o.isCreative() || o.isSpectator())) continue;
+            if (e instanceof LivingEntity living) living.hurtServer(level, level.damageSources().fellOutOfWorld(), 12);
+            Vec3 out = new Vec3(e.getX() - c.x, 0, e.getZ() - c.z).normalize().scale(2.8).add(0, 1.3, 0);
+            e.setDeltaMovement(out);
+            if (e instanceof ServerPlayer other) other.connection.send(new ClientboundSetEntityMotionPacket(other));
         }
-        if (t % 20 == 0) crater(level, c, Math.min(8, 2 + (400 - t) / 50));
     }
 
-    // bowl-shaped crater; leaves bedrock and blocks such as chests alone
-    static void crater(ServerLevel level, Vec3 c, int depth) {
-        BlockPos mid = BlockPos.containing(c);
-        for (int x = -10; x <= 10; x++)
-            for (int z = -10; z <= 10; z++) {
-                if (x * x + z * z > 100) continue;
-                int deep = (int) Math.round(depth * (1 - (x * x + z * z) / 100.0));
-                for (int y = 2; y >= -deep; y--) {
-                    BlockPos pos = mid.offset(x, y, z);
-                    var state = level.getBlockState(pos);
-                    if (state.isAir() || state.hasBlockEntity() || state.getDestroySpeed(level, pos) < 0) continue;
-                    level.setBlockAndUpdate(pos, Blocks.AIR.defaultBlockState());
-                }
-            }
+    // leaves bedrock and blocks such as chests alone
+    static void erase(ServerLevel level, BlockPos pos) {
+        var state = level.getBlockState(pos);
+        if (state.isAir() || state.hasBlockEntity() || state.getDestroySpeed(level, pos) < 0) return;
+        level.setBlock(pos, Blocks.AIR.defaultBlockState(), 2);
     }
 
     // real fire at FlameFrags' feet: air only, never on flammable ground
