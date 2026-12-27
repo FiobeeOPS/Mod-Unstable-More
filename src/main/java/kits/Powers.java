@@ -272,7 +272,7 @@ final class Powers {
         if (s.beams.size() >= 10) removeBeam(p, s.beams.remove(0).tag());
         String tag = "usbeam" + p.getId() + "_" + (beamCount++);
         s.beams.add(new Beam(at, now + 400, tag));
-        nuke(p, at);
+        nuke(p, s, at);
         double height = ((ServerLevel) p.level()).getMaxY() + 1 - at.y;
         if (height > 0) {
             // solid white core inside a glassy 20x20 shell
@@ -327,7 +327,7 @@ final class Powers {
 
     static void removeBeam(ServerPlayer p, String tag) { KitManager.run(p, "kill @e[type=item_display,tag=" + tag + "]"); }
 
-    static void orbital(ServerPlayer p, Vec3 c, int t) {
+    static void orbital(ServerPlayer p, State s, Vec3 c, int t) {
         // sparkle around the pillar, all the way to the build limit
         int top = ((ServerLevel) p.level()).getMaxY() + 1 - (int) c.y;
         for (int y = t % 4 * 4; y <= top; y += 16) {
@@ -353,14 +353,26 @@ final class Powers {
         var area = new AABB(c.x - 25, c.y - 20, c.z - 25, c.x + 25, c.y + 60, c.z + 25);
         for (var e : level.getEntities(p, area)) {
             if (e instanceof Display || e instanceof ServerPlayer o && (o.isCreative() || o.isSpectator())) continue;
-            if (e instanceof LivingEntity living) living.hurtServer(level, level.damageSources().fellOutOfWorld(), 12);
+            if (inBeam(s, e)) {
+                // caught by the laser: absolute damage, and held in place so they cannot be blown clear
+                if (e instanceof LivingEntity living) living.hurtServer(level, level.damageSources().fellOutOfWorld(), 12);
+                e.setDeltaMovement(0, Math.min(0, e.getDeltaMovement().y), 0);
+                if (e instanceof ServerPlayer held) held.connection.send(new ClientboundSetEntityMotionPacket(held));
+                continue;
+            }
+            if (e instanceof LivingEntity living) hurt(p, living, 6);
             Vec3 out = new Vec3(e.getX() - c.x, 0, e.getZ() - c.z).normalize().scale(2.8).add(0, 1.3, 0);
             e.setDeltaMovement(out);
             if (e instanceof ServerPlayer other) other.connection.send(new ClientboundSetEntityMotionPacket(other));
         }
     }
 
-    static void nuke(ServerPlayer p, Vec3 at) {
+    // inside any running beam's 20x20 column
+    static boolean inBeam(State s, Entity e) {
+        return s.beams.stream().anyMatch(b -> Math.abs(e.getX() - b.at().x) <= 10 && Math.abs(e.getZ() - b.at().z) <= 10);
+    }
+
+    static void nuke(ServerPlayer p, State s, Vec3 at) {
         ServerLevel level = (ServerLevel) p.level();
         // blinding flash in front of everyone within 200 blocks
         for (ServerPlayer o : level.players())
@@ -388,25 +400,43 @@ final class Powers {
                         sound(p, o, "entity.generic.explode", 0.5);
                         if (o == p || o.isCreative() || o.isSpectator()) continue;
                     }
+                    if (inBeam(s, e)) continue;
                     double force = 3.0 * (1 - radius / 220);
                     e.setDeltaMovement(new Vec3(e.getX() - at.x, 0, e.getZ() - at.z).normalize().scale(force).add(0, force * 0.4, 0));
                     if (e instanceof ServerPlayer o) o.connection.send(new ClientboundSetEntityMotionPacket(o));
                 }
             });
         }
-        // mushroom cloud: a rising stem, then a rolling cap
-        for (int t = 0; t < 60; t += 2) {
+        // mushroom cloud: rises to 100 blocks in 5 seconds and lasts 1 minute (redrawn every 5 ticks)
+        for (int t = 0; t < 1200; t += 5) {
             int age = t;
-            later(age, () -> {
-                double h = Math.min(50, age * 2);
-                particles(p, "minecraft:campfire_signal_smoke", at.add(0, h / 2, 0), 3, h / 4, 40);
-                particles(p, "minecraft:flame", at.add(0, h, 0), 5, 2, 60);
-                for (int i = 0; i < 24; i++) {
-                    Vec3 cap = ring(at.add(0, h, 0), i, 24, 6 + age * 0.35);
-                    particles(p, i % 4 == 0 ? "minecraft:explosion_emitter" : "minecraft:large_smoke", cap, 2, 1.5, i % 4 == 0 ? 1 : 10);
-                }
-            });
+            later(age, () -> mushroom(p, at, age));
         }
+    }
+
+    private static final String[] SMOKE = {"large_smoke", "dust{color:[0.0,0.0,0.0],scale:4}", "squid_ink",
+        "dust{color:[0.15,0.15,0.15],scale:4}"};
+
+    static void mushroom(ServerPlayer p, Vec3 at, int age) {
+        double grow = Math.min(1, age / 100.0);
+        double top = 100 * grow;
+        int frame = age / 5;
+        // stem: stacked smoke layers, wide enough to show around the white beam
+        for (int y = 0; y < top - 20; y += 4)
+            for (int i = 0; i < 6; i++)
+                particles(p, "minecraft:" + SMOKE[(i + y / 4) % SMOKE.length],
+                    ring(at.add(0, y, 0), i * 4 + frame + y / 4, 24, 13), 2.5, 2, 8);
+        // cap: domed layers from 80 to 100 blocks, turning slowly
+        for (int layer = 0; layer <= 5; layer++) {
+            double y = Math.max(0, top - 20 + layer * 4);
+            double radius = (8 + 26 * Math.sin((layer + 1) * Math.PI / 7)) * (0.3 + 0.7 * grow);
+            for (int i = 0; i < 16; i++)
+                particles(p, "minecraft:" + SMOKE[(i + layer) % SMOKE.length],
+                    ring(at.add(0, y, 0), i * 3 + frame, 48, radius), 3, 2, 8);
+            particles(p, "minecraft:large_smoke", at.add(0, y, 0), radius / 3, 2, 20);
+        }
+        // fiery glow under the cap while it is still young
+        if (age < 200) particles(p, "minecraft:flame", at.add(0, Math.max(0, top - 22), 0), 8, 2, 40);
     }
 
     static void sound(ServerPlayer p, ServerPlayer listener, String id, double pitch) {
@@ -452,7 +482,7 @@ final class Powers {
                 .setBaseValue(p.getMainHandItem().is(Items.NETHERITE_SPEAR) ? 5 : 3);
         if (s.reign > 0 && s.arenaTicks > 0) near(p, s.arena, s.arenaRadius).forEach(Powers::stashTotem);
         s.beams.removeIf(beam -> beam.end() <= now);
-        for (Beam beam : s.beams) orbital(p, beam.at(), beam.end() - now);
+        for (Beam beam : s.beams) orbital(p, s, beam.at(), beam.end() - now);
         if (s.kit.equals("flame") && (s.god > 0 || s.lifesteal > 0)) {
             fx(p, MobEffects.FIRE_RESISTANCE, 3, 0);
             fireWalk(p);
