@@ -12,6 +12,9 @@ import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.network.protocol.game.ClientboundHurtAnimationPacket;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket;
 import net.minecraft.world.InteractionHand;
@@ -269,6 +272,7 @@ final class Powers {
         if (s.beams.size() >= 10) removeBeam(p, s.beams.remove(0).tag());
         String tag = "usbeam" + p.getId() + "_" + (beamCount++);
         s.beams.add(new Beam(at, now + 400, tag));
+        nuke(p, at);
         double height = ((ServerLevel) p.level()).getMaxY() + 1 - at.y;
         if (height > 0) {
             // solid white core inside a glassy 20x20 shell
@@ -354,6 +358,60 @@ final class Powers {
             e.setDeltaMovement(out);
             if (e instanceof ServerPlayer other) other.connection.send(new ClientboundSetEntityMotionPacket(other));
         }
+    }
+
+    static void nuke(ServerPlayer p, Vec3 at) {
+        ServerLevel level = (ServerLevel) p.level();
+        // blinding flash in front of everyone within 200 blocks
+        for (ServerPlayer o : level.players())
+            if (o.position().distanceTo(at) <= 200) {
+                particles(p, "minecraft:flash{color:[1.0,1.0,0.9,1.0]}", o.getEyePosition().add(o.getLookAngle()), 0.1, 0.1, 3);
+                sound(p, o, "entity.lightning_bolt.thunder", 0.5);
+            }
+        // shockwave front: 5 blocks per tick, out to 200
+        for (int step = 1; step <= 40; step++) {
+            double radius = step * 5;
+            later(step, () -> {
+                int points = (int) Math.min(120, 16 + radius);
+                for (int i = 0; i < points; i++) {
+                    Vec3 v = ring(at, i, points, radius);
+                    int ground = level.getHeight(Heightmap.Types.MOTION_BLOCKING, (int) Math.floor(v.x), (int) Math.floor(v.z));
+                    Vec3 g = new Vec3(v.x, ground + 1, v.z);
+                    particles(p, i % 6 == 0 ? "minecraft:explosion" : "minecraft:cloud", g, 1.5, 1, i % 6 == 0 ? 1 : 6);
+                }
+                for (var e : level.getEntities((Entity) null, new AABB(at, at).inflate(radius, 100, radius))) {
+                    double d = Math.hypot(e.getX() - at.x, e.getZ() - at.z);
+                    if (e instanceof Display || d > radius || d <= radius - 5) continue;
+                    if (e instanceof ServerPlayer o) {
+                        // screen shake and a boom when the wave reaches them
+                        o.connection.send(new ClientboundHurtAnimationPacket(o.getId(), o.getYRot() + 90));
+                        sound(p, o, "entity.generic.explode", 0.5);
+                        if (o == p || o.isCreative() || o.isSpectator()) continue;
+                    }
+                    double force = 3.0 * (1 - radius / 220);
+                    e.setDeltaMovement(new Vec3(e.getX() - at.x, 0, e.getZ() - at.z).normalize().scale(force).add(0, force * 0.4, 0));
+                    if (e instanceof ServerPlayer o) o.connection.send(new ClientboundSetEntityMotionPacket(o));
+                }
+            });
+        }
+        // mushroom cloud: a rising stem, then a rolling cap
+        for (int t = 0; t < 60; t += 2) {
+            int age = t;
+            later(age, () -> {
+                double h = Math.min(50, age * 2);
+                particles(p, "minecraft:campfire_signal_smoke", at.add(0, h / 2, 0), 3, h / 4, 40);
+                particles(p, "minecraft:flame", at.add(0, h, 0), 5, 2, 60);
+                for (int i = 0; i < 24; i++) {
+                    Vec3 cap = ring(at.add(0, h, 0), i, 24, 6 + age * 0.35);
+                    particles(p, i % 4 == 0 ? "minecraft:explosion_emitter" : "minecraft:large_smoke", cap, 2, 1.5, i % 4 == 0 ? 1 : 10);
+                }
+            });
+        }
+    }
+
+    static void sound(ServerPlayer p, ServerPlayer listener, String id, double pitch) {
+        KitManager.run(p, "playsound minecraft:" + id + " master " + listener.getStringUUID() + " "
+            + xyz(listener.position()) + " 4 " + pitch);
     }
 
     // leaves bedrock and blocks such as chests alone
