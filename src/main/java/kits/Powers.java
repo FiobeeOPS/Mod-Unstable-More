@@ -407,36 +407,62 @@ final class Powers {
                 }
             });
         }
-        // mushroom cloud: rises to 100 blocks in 5 seconds and lasts 1 minute (redrawn every 5 ticks)
-        for (int t = 0; t < 1200; t += 5) {
-            int age = t;
-            later(age, () -> mushroom(p, at, age));
-        }
+        // block mushroom: starts when the beam ends, stays for 1 minute
+        String tag = "usmush" + p.getId() + "_" + (beamCount++);
+        later(400, () -> mushroom(p, at, tag));
+        cleanupLater(1600, () -> removeBeam(p, tag));
     }
 
-    private static final String[] SMOKE = {"large_smoke", "dust{color:[0.0,0.0,0.0],scale:4}", "squid_ink",
-        "dust{color:[0.15,0.15,0.15],scale:4}"};
+    // one glowing or dark cube, turned to face outward from the centre
+    static void cube(ServerPlayer p, String tag, Vec3 pos, String block, double size, double angle) {
+        int light = block.equals("shroomlight") || block.equals("magma_block") ? 15 : 9;
+        summon(p, "item_display", pos, String.format(Locale.ROOT,
+            "{Tags:[\"usbeam\",\"%s\"],item:{id:\"minecraft:%s\",count:1},brightness:{sky:%d,block:%d},view_range:20f,"
+            + "transformation:{left_rotation:[0f,%.4ff,0f,%.4ff],right_rotation:[0f,0f,0f,1f],translation:[0f,0f,0f],scale:[%.1ff,%.1ff,%.1ff]}}",
+            tag, block, light, light, Math.sin(-angle / 2), Math.cos(-angle / 2), size, size, size));
+    }
 
-    static void mushroom(ServerPlayer p, Vec3 at, int age) {
-        double grow = Math.min(1, age / 100.0);
-        double top = 100 * grow;
-        int frame = age / 5;
-        // stem: stacked smoke layers, wide enough to show around the white beam
-        for (int y = 0; y < top - 20; y += 4)
-            for (int i = 0; i < 6; i++)
-                particles(p, "minecraft:" + SMOKE[(i + y / 4) % SMOKE.length],
-                    ring(at.add(0, y, 0), i * 4 + frame + y / 4, 24, 13), 2.5, 2, 8);
-        // cap: domed layers from 80 to 100 blocks, turning slowly
-        for (int layer = 0; layer <= 5; layer++) {
-            double y = Math.max(0, top - 20 + layer * 4);
-            double radius = (8 + 26 * Math.sin((layer + 1) * Math.PI / 7)) * (0.3 + 0.7 * grow);
-            for (int i = 0; i < 16; i++)
-                particles(p, "minecraft:" + SMOKE[(i + layer) % SMOKE.length],
-                    ring(at.add(0, y, 0), i * 3 + frame, 48, radius), 3, 2, 8);
-            particles(p, "minecraft:large_smoke", at.add(0, y, 0), radius / 3, 2, 20);
+    static void mushroom(ServerPlayer p, Vec3 at, String tag) {
+        // stem, one layer per tick from the ground up; dark at the bottom, fiery higher up
+        for (int layer = 0; layer < 28; layer++) {
+            int n = layer;
+            later(n, () -> {
+                double y = 3 + n * 6, radius = n < 6 ? 18 - n * 1.3 : 10;
+                int count = (int) Math.ceil(2 * Math.PI * radius / 5.5);
+                for (int i = 0; i < count; i++) {
+                    double angle = i * 2 * Math.PI / count;
+                    String block = n < 9 ? ((i + n) % 5 == 0 ? "magma_block" : "blackstone")
+                        : ((i + n) % 3 == 0 ? "magma_block" : "shroomlight");
+                    cube(p, tag, ring(at.add(0, y, 0), i, count, radius), block, 6, angle);
+                }
+            });
         }
-        // fiery glow under the cap while it is still young
-        if (age < 200) particles(p, "minecraft:flame", at.add(0, Math.max(0, top - 22), 0), 8, 2, 40);
+        // donut cap: ring radius 36, tube radius 20, its top at 200 blocks
+        for (int j = 0; j < 22; j++) {
+            int k = j;
+            later(28 + k, () -> {
+                double phi = -Math.PI / 2 + (k % 2 == 0 ? 1 : -1) * ((k + 1) / 2) * 2 * Math.PI / 22;
+                double radius = 36 + 20 * Math.cos(phi), y = 182 + 16 * Math.sin(phi);
+                int count = (int) Math.ceil(2 * Math.PI * radius / 6);
+                for (int i = 0; i < count; i++) {
+                    double angle = i * 2 * Math.PI / count;
+                    double patch = Math.sin(angle * 5) * Math.sin(phi * 3 + 1);
+                    String block = Math.sin(phi) < -0.45 ? "shroomlight" : Math.sin(phi) < 0 ? "magma_block"
+                        : patch > 0.65 ? "shroomlight" : patch > 0.45 ? "magma_block" : "black_concrete";
+                    cube(p, tag, ring(at.add(0, y, 0), i, count, radius), block, 6.6, angle);
+                }
+            });
+        }
+        // dark roof over the middle, plus the smoke ring around the stem
+        later(52, () -> {
+            for (int r = 0; r < 36; r += 6) {
+                int count = Math.max(1, (int) Math.ceil(2 * Math.PI * r / 6));
+                for (int i = 0; i < count; i++)
+                    cube(p, tag, ring(at.add(0, 198 - r * r / 260.0, 0), i, count, r), "black_concrete", 6.6, i * 2 * Math.PI / count);
+            }
+            for (int i = 0; i < 64; i++)
+                cube(p, tag, ring(at.add(0, 130, 0), i, 64, 34), "gray_concrete", 4, i * 2 * Math.PI / 64);
+        });
     }
 
     static void sound(ServerPlayer p, ServerPlayer listener, String id, double pitch) {
