@@ -8,6 +8,7 @@ import com.mojang.datafixers.util.Pair;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
+import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.item.FallingBlockEntity;
@@ -146,9 +147,8 @@ final class Powers {
             case "flame" -> { switch (slot) {
                 case 0 -> on(p, t -> { carts(p, t.position(), 3);
                     later(4, () -> summon(p, "arrow", t.position().add(0, 3, 0), "{Fire:100s,Motion:[0.0,-2.0,0.0]}")); });
-                case 1 -> { s.dome = 1200; fx(p, MobEffects.STRENGTH, 60, 2); fx(p, MobEffects.RESISTANCE, 60, 2); }
-                case 2 -> { for (int i = 0; i < 6; i++) later(i * 2, () -> { dash(p, 2.5, 0.05); vfx(p, p.position(), 1.5, 10, "crit", "flame", "sweep_attack");
-                    each(p, 3, e -> hurt(p, e, 10)); }); }
+                case 1 -> raiseDome(p, s);
+                case 2 -> spearDash(p);
                 case 3 -> { s.lifesteal = 400; fx(p, MobEffects.STRENGTH, 20, 2); fx(p, MobEffects.SPEED, 20, 2); fx(p, MobEffects.RESISTANCE, 20, 3); fx(p, MobEffects.FIRE_RESISTANCE, 20, 0); }
                 case 4 -> { s.god = 600; p.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH).setBaseValue(40); p.heal(40);
                     fx(p, MobEffects.SPEED, 30, 2); fx(p, MobEffects.STRENGTH, 30, 9); fx(p, MobEffects.RESISTANCE, 30, 49);
@@ -407,62 +407,44 @@ final class Powers {
                 }
             });
         }
-        // block mushroom: starts when the beam ends, stays for 1 minute
-        String tag = "usmush" + p.getId() + "_" + (beamCount++);
-        later(400, () -> mushroom(p, at, tag));
-        cleanupLater(1600, () -> removeBeam(p, tag));
+        // particle mushroom: starts when the beam ends and lasts 1 minute (redrawn every 5 ticks)
+        for (int t = 0; t < 1200; t += 5) {
+            int age = t;
+            later(400 + age, () -> mushroom(p, at, age));
+        }
     }
 
-    // one glowing or dark cube, turned to face outward from the centre
-    static void cube(ServerPlayer p, String tag, Vec3 pos, String block, double size, double angle) {
-        int light = block.equals("shroomlight") || block.equals("magma_block") ? 15 : 9;
-        summon(p, "item_display", pos, String.format(Locale.ROOT,
-            "{Tags:[\"usbeam\",\"%s\"],item:{id:\"minecraft:%s\",count:1},brightness:{sky:%d,block:%d},view_range:20f,"
-            + "transformation:{left_rotation:[0f,%.4ff,0f,%.4ff],right_rotation:[0f,0f,0f,1f],translation:[0f,0f,0f],scale:[%.1ff,%.1ff,%.1ff]}}",
-            tag, block, light, light, Math.sin(-angle / 2), Math.cos(-angle / 2), size, size, size));
-    }
+    private static final String BLACK = "minecraft:dust{color:[0.05,0.05,0.05],scale:4}";
+    private static final String ORANGE = "minecraft:dust{color:[1.0,0.45,0.05],scale:4}";
 
-    static void mushroom(ServerPlayer p, Vec3 at, String tag) {
-        // stem, one layer per tick from the ground up; dark at the bottom, fiery higher up
-        for (int layer = 0; layer < 28; layer++) {
-            int n = layer;
-            later(n, () -> {
-                double y = 3 + n * 6, radius = n < 6 ? 18 - n * 1.3 : 10;
-                int count = (int) Math.ceil(2 * Math.PI * radius / 5.5);
-                for (int i = 0; i < count; i++) {
-                    double angle = i * 2 * Math.PI / count;
-                    String block = n < 9 ? ((i + n) % 5 == 0 ? "magma_block" : "blackstone")
-                        : ((i + n) % 3 == 0 ? "magma_block" : "shroomlight");
-                    cube(p, tag, ring(at.add(0, y, 0), i, count, radius), block, 6, angle);
-                }
-            });
-        }
-        // donut cap: ring radius 36, tube radius 20, its top at 200 blocks
-        for (int j = 0; j < 22; j++) {
-            int k = j;
-            later(28 + k, () -> {
-                double phi = -Math.PI / 2 + (k % 2 == 0 ? 1 : -1) * ((k + 1) / 2) * 2 * Math.PI / 22;
-                double radius = 36 + 20 * Math.cos(phi), y = 182 + 16 * Math.sin(phi);
-                int count = (int) Math.ceil(2 * Math.PI * radius / 6);
-                for (int i = 0; i < count; i++) {
-                    double angle = i * 2 * Math.PI / count;
-                    double patch = Math.sin(angle * 5) * Math.sin(phi * 3 + 1);
-                    String block = Math.sin(phi) < -0.45 ? "shroomlight" : Math.sin(phi) < 0 ? "magma_block"
-                        : patch > 0.65 ? "shroomlight" : patch > 0.45 ? "magma_block" : "black_concrete";
-                    cube(p, tag, ring(at.add(0, y, 0), i, count, radius), block, 6.6, angle);
-                }
-            });
-        }
-        // dark roof over the middle, plus the smoke ring around the stem
-        later(52, () -> {
-            for (int r = 0; r < 36; r += 6) {
-                int count = Math.max(1, (int) Math.ceil(2 * Math.PI * r / 6));
-                for (int i = 0; i < count; i++)
-                    cube(p, tag, ring(at.add(0, 198 - r * r / 260.0, 0), i, count, r), "black_concrete", 6.6, i * 2 * Math.PI / count);
+    static void mushroom(ServerPlayer p, Vec3 at, int age) {
+        double grow = Math.min(1, 0.1 + age / 80.0); // full 50 blocks after 4 seconds
+        int frame = age / 5;
+        // stem: dark at the bottom, glowing higher up
+        for (int y = 0; y < 36 * grow; y += 3) {
+            double radius = y < 9 ? 7 - y * 0.4 : 3.5;
+            for (int i = 0; i < 8; i++) {
+                String type = y < 12 ? (i % 2 == 0 ? BLACK : "minecraft:large_smoke")
+                    : (i % 3 == 0 ? BLACK : i % 3 == 1 ? ORANGE : "minecraft:flame");
+                particles(p, type, ring(at.add(0, y, 0), i, 8, radius), 0.8, 1.2, 6);
             }
-            for (int i = 0; i < 64; i++)
-                cube(p, tag, ring(at.add(0, 130, 0), i, 64, 34), "gray_concrete", 4, i * 2 * Math.PI / 64);
-        });
+        }
+        // donut cap: fiery underside, black smoke on top
+        for (int j = 0; j < 10; j++) {
+            double phi = j * Math.PI / 5;
+            double radius = (13 + 8 * Math.cos(phi)) * grow;
+            double y = (41 + 8 * Math.sin(phi)) * grow;
+            for (int i = 0; i < 24; i++) {
+                String type = Math.sin(phi) < -0.3 ? (i % 2 == 0 ? ORANGE : "minecraft:flame")
+                    : (i + j) % 7 == 0 ? ORANGE : (i + j) % 2 == 0 ? BLACK : "minecraft:large_smoke";
+                particles(p, type, ring(at.add(0, y, 0), i * 2 + (frame % 2), 48, radius), 1.2, 0.8, 5);
+            }
+        }
+        // fill the top and add the smoke ring around the stem
+        particles(p, BLACK, at.add(0, 47 * grow, 0), 5, 1, 80);
+        particles(p, "minecraft:large_smoke", at.add(0, 45 * grow, 0), 6, 1.5, 60);
+        for (int i = 0; i < 32; i++)
+            particles(p, "minecraft:large_smoke", ring(at.add(0, 24 * grow, 0), i, 32, 12), 0.4, 0.3, 3);
     }
 
     static void sound(ServerPlayer p, ServerPlayer listener, String id, double pitch) {
@@ -486,6 +468,101 @@ final class Powers {
                     && ground.isFaceSturdy(level, pos.below(), Direction.UP))
                 level.setBlockAndUpdate(pos, Blocks.FIRE.defaultBlockState());
         }
+    }
+
+    // a 10x10 glass dome where FlameFrags cast it, for 60 seconds
+    static void raiseDome(ServerPlayer p, State s) {
+        if (s.domeTag != null) removeBeam(p, s.domeTag);
+        String tag = "usdome" + p.getId() + "_" + (beamCount++);
+        s.domeTag = tag;
+        s.domeAt = p.position();
+        s.dome = 1200;
+        s.trapped.clear();
+        for (LivingEntity e : near(p, s.domeAt, 6))
+            if (e.position().distanceTo(s.domeAt) < 6) s.trapped.add(e.getUUID());
+        fx(p, MobEffects.STRENGTH, 60, 2);
+        for (int layer = 0; layer <= 7; layer++) {
+            double phi = layer * Math.PI / 16;
+            double radius = 5 * Math.cos(phi), y = 5 * Math.sin(phi) + 0.5;
+            int count = (int) Math.ceil(2 * Math.PI * radius);
+            for (int i = 0; i < count; i++)
+                pane(p, tag, ring(s.domeAt.add(0, y, 0), i, count, radius), i * 2 * Math.PI / count);
+        }
+        pane(p, tag, s.domeAt.add(0, 5.5, 0), 0);
+        cleanupLater(1200, () -> removeBeam(p, tag));
+        KitManager.run(p, "playsound minecraft:block.beacon.activate player @a ~ ~ ~ 2 1.4");
+    }
+
+    static void pane(ServerPlayer p, String tag, Vec3 pos, double angle) {
+        summon(p, "item_display", pos, String.format(Locale.ROOT,
+            "{Tags:[\"usbeam\",\"%s\"],item:{id:\"minecraft:orange_stained_glass\",count:1},brightness:{sky:15,block:15},"
+            + "transformation:{left_rotation:[0f,%.4ff,0f,%.4ff],right_rotation:[0f,0f,0f,1f],translation:[0f,0f,0f],scale:[1.1f,1.1f,1.1f]}}",
+            tag, Math.sin(-angle / 2), Math.cos(-angle / 2)));
+    }
+
+    static void dome(ServerPlayer p, State s) {
+        s.dome--;
+        boolean inside = p.position().distanceTo(s.domeAt) <= 5.5;
+        // no knockback of any kind while inside the dome
+        var attributes = net.minecraft.world.entity.ai.attributes.Attributes.KNOCKBACK_RESISTANCE;
+        p.getAttribute(attributes).setBaseValue(inside && s.dome > 0 ? 1 : 0);
+        p.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.EXPLOSION_KNOCKBACK_RESISTANCE)
+            .setBaseValue(inside && s.dome > 0 ? 1 : 0);
+        if (inside) fx(p, MobEffects.RESISTANCE, 1, 2);
+        // trapped enemies are crippled; anyone else who tries to enter is thrown about 50 blocks
+        s.trapped.removeIf(id -> near(p, s.domeAt, 8).stream()
+            .noneMatch(e -> e.getUUID().equals(id) && e.position().distanceTo(s.domeAt) < 7));
+        for (LivingEntity e : near(p, s.domeAt, 6)) {
+            if (e.position().distanceTo(s.domeAt) >= 6) continue;
+            if (s.trapped.contains(e.getUUID())) {
+                fx(e, MobEffects.WEAKNESS, 1, 99);
+                fx(e, MobEffects.SLOWNESS, 1, 4);
+            } else {
+                Vec3 out = e.position().subtract(s.domeAt).multiply(1, 0, 1).normalize();
+                e.igniteForSeconds(3);
+                launch(p, e, out.scale(4.8).add(0, 1.2, 0));
+                vfx(p, e.position(), 1, 10, "explosion", "flame");
+            }
+        }
+        var box = new AABB(s.domeAt, s.domeAt).inflate(6);
+        for (Projectile shot : p.level().getEntitiesOfClass(Projectile.class, box, x -> x.getOwner() != p))
+            if (shot.position().distanceTo(s.domeAt) < 6) shot.discard();
+        if (now % 4 == 0)
+            for (int i = 0; i < 24; i++)
+                particles(p, "minecraft:flame", ring(s.domeAt.add(0, 0.2, 0), i, 24, 5.4), 0.1, 0.2, 2);
+    }
+
+    // dash with 5 real spears circling FlameFrags, tips forward
+    static void spearDash(ServerPlayer p) {
+        String tag = "usspear" + p.getId() + "_" + (beamCount++);
+        float yaw = p.getYRot();
+        Vec3 forward = flat(p), side = new Vec3(-forward.z, 0, forward.x);
+        for (int i = 0; i < 5; i++)
+            summon(p, "item_display", spearPos(p, forward, side, i, 0), String.format(Locale.ROOT,
+                "{Tags:[\"usbeam\",\"%s\",\"%s_%d\"],Rotation:[%.1ff,0f],teleport_duration:2,brightness:{sky:15,block:15},"
+                + "item:{id:\"minecraft:netherite_spear\",count:1,components:{\"minecraft:enchantment_glint_override\":true}},"
+                + "transformation:{left_rotation:[0.7071f,0f,0f,0.7071f],right_rotation:[0f,0f,-0.3827f,0.9239f],"
+                + "translation:[0f,0f,0f],scale:[2f,2f,2f]}}", tag, tag, i, yaw));
+        for (int t = 0; t < 24; t++) {
+            int age = t;
+            later(age, () -> {
+                if (age < 12 && age % 2 == 0) {
+                    dash(p, 2.5, 0.05);
+                    vfx(p, p.position(), 1.5, 10, "crit", "flame", "sweep_attack");
+                    each(p, 3, e -> hurt(p, e, 10));
+                }
+                for (int i = 0; i < 5; i++)
+                    KitManager.run(p, "tp @e[type=item_display,tag=" + tag + "_" + i + ",limit=1] "
+                        + xyz(spearPos(p, forward, side, i, age)) + " " + yaw + " 0");
+            });
+        }
+        cleanupLater(24, () -> removeBeam(p, tag));
+    }
+
+    static Vec3 spearPos(ServerPlayer p, Vec3 forward, Vec3 side, int i, int age) {
+        double a = i * Math.PI * 2 / 5 + age * 0.5;
+        return p.position().add(forward.scale(1.2)).add(side.scale(Math.cos(a) * 1.8))
+            .add(0, 1 + Math.sin(a) * 1.5, 0);
     }
 
     // timed effects
@@ -523,7 +600,7 @@ final class Powers {
         }
         if (s.god > 0 && --s.god == 0) p.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH).setBaseValue(20);
         if (s.reign > 0) s.reign--;
-        if (s.dome > 0) { s.dome--; fx(p, MobEffects.RESISTANCE, 1, 2); }
+        if (s.dome > 0) dome(p, s);
         if (s.kit.equals("parrot") && p.getHealth() <= 6 && s.launched == 0) {
             s.launched = 600; launch(p, p, new Vec3(0, 2.0, 0)); vfx(p, p.position(), 3, 80, "firework", "cherry_leaves");
             each(p, 8, e -> { fx(e, MobEffects.SLOWNESS, 4, 2); fx(e, MobEffects.NAUSEA, 4, 0); });
@@ -535,7 +612,6 @@ final class Powers {
         if (now % 5 != 0) return;
         Vec3 c = p.position().add(0, 1, 0);
         for (int i = 0; i < 16; i++) {
-            if (s.dome > 0) vfx(p, ring(c, i, 16, 2.5), 0.1, 2, "flame", "end_rod");
             if (s.reign > 0) vfx(p, ring(c.add(0, 4, 0), i, 16, 15), 0.5, 3, "crimson_spore");
             if (s.vortex > 0) vfx(p, ring(c.add(0, i * 0.6, 0), i + now / 5, 8, 2 + i * 0.35), 0.2, 4, "cloud", "gust");
         }

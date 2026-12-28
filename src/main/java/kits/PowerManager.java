@@ -25,6 +25,9 @@ import net.minecraft.world.phys.Vec3;
 public final class PowerManager {
     static final class State {
         String kit;
+        Vec3 domeAt;
+        String domeTag;
+        final Set<UUID> trapped = new HashSet<>();
         final List<Powers.Beam> beams = new ArrayList<>();
         int totems;
         boolean hidden, breakNow;
