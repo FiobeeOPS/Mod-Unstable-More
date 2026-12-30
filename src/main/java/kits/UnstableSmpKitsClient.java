@@ -15,15 +15,25 @@ public class UnstableSmpKitsClient implements ClientModInitializer {
         var menu = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.unstablesmpkits.menu", InputConstants.KEY_K, category));
         ClientPlayNetworking.registerGlobalReceiver(OpenMenuPacket.TYPE,
             (packet, context) -> context.client().gui.setScreen(new KitSelectorScreen()));
-        boolean[] held = {false};
+        boolean[] held = {false, false};
+        var doomKey = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.unstablesmpkits.destroyer", InputConstants.KEY_N, category));
+        var superKey = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.unstablesmpkits.super", InputConstants.KEY_Y, category));
         KeyMapping[] keys = new KeyMapping[5];
         for (int i = 0; i < 5; i++)
             keys[i] = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.unstablesmpkits." + i, codes[i], category));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             for (int i = 0; i < 5; i++)
                 while (keys[i].consumeClick())
-                    if (client.player != null) ClientPlayNetworking.send(new PowerKeybindPacket(i));
+                    if (client.player != null && !(superKey.isDown() && (i == 3 || i == 4)))
+                        ClientPlayNetworking.send(new PowerKeybindPacket(i));
             while (menu.consumeClick()) client.gui.setScreen(new KitSelectorScreen());
+            // Super-Ultimate: hold Y, then X and Z
+            boolean combo = superKey.isDown() && keys[3].isDown() && keys[4].isDown();
+            if (combo && !held[1] && client.player != null) ClientPlayNetworking.send(new PowerKeybindPacket(6));
+            held[1] = combo;
+            // Civilization Destroyer: sneak + N
+            while (doomKey.consumeClick())
+                if (client.player != null && client.player.isShiftKeyDown()) ClientPlayNetworking.send(new PowerKeybindPacket(7));
             // Click Aura: a fresh attack press while airborne
             boolean down = client.options.keyAttack.isDown();
             if (down && !held[0] && client.player != null)

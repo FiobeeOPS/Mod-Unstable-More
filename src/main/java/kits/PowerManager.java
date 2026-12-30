@@ -27,6 +27,7 @@ public final class PowerManager {
         String kit;
         Vec3 domeAt;
         String domeTag;
+        int superUntil;
         final Set<UUID> trapped = new HashSet<>();
         final List<Powers.Beam> beams = new ArrayList<>();
         int totems;
@@ -58,6 +59,7 @@ public final class PowerManager {
         return e != null && e.getName().getString().startsWith(p.getScoreboardName() + "'s ");
     }
     static void clear(ServerPlayer p) {
+        Destroyer.cancel(p);
         p.getAttribute(Attributes.ENTITY_INTERACTION_RANGE).setBaseValue(3);
         var mine = TASKS.stream().filter(t -> p.getUUID().equals(t.owner())).toList();
         TASKS.removeAll(mine);
@@ -264,6 +266,8 @@ public final class PowerManager {
         State s = STATES.get(p.getUUID());
         if (s == null || p.isSpectator()) return;
         current = p.getUUID();
+        if (slot == 7) { if (s.kit.equals("wemmbu")) Destroyer.start(p); return; }
+        if (slot == 6) { if (s.kit.equals("wemmbu")) Powers.annihilation(p, s); return; }
         if (slot < 5) { Powers.use(p, s, slot); return; }
         if (s.overdrive > 0) Powers.slash(p, 6, 0.3, 10);
         switch (slot) {

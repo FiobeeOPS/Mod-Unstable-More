@@ -16,6 +16,7 @@ public class UnstableSmpKits implements ModInitializer {
         ServerPlayNetworking.registerGlobalReceiver(SelectKitPacket.TYPE,
             (packet, context) -> KitManager.equip(context.player(), packet.kitId()));
         PowerManager.init();
+        Destroyer.init();
         CommandRegistrationCallback.EVENT.register((dispatcher, access, env) -> {
             dispatcher.register(Commands.literal("unstablegui").executes(c -> {
                 ServerPlayNetworking.send(c.getSource().getPlayerOrException(), new OpenMenuPacket("")); return 1; }));

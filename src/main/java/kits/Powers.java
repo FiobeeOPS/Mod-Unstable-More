@@ -565,6 +565,56 @@ final class Powers {
             .add(0, 1 + Math.sin(a) * 1.5, 0);
     }
 
+    // Wemmbu Super-Ultimate (hold Y, then X + Z)
+    static void annihilation(ServerPlayer p, State s) {
+        if (now < s.superUntil) return; // one at a time, or the game would freeze
+        s.superUntil = now + 500;
+        ServerLevel level = (ServerLevel) p.level();
+        Vec3 at = aim(p);
+        BlockPos mid = BlockPos.containing(at);
+        String tag = "ussuper" + p.getId() + "_" + (beamCount++);
+        double height = Math.max(1, level.getMaxY() + 1 - at.y);
+        KitManager.run(p, "title @a times 5 40 10");
+        KitManager.run(p, "title @a title {text:\"ANNIHILATION\",color:\"dark_red\",bold:true}");
+        // 3 second warning ring
+        for (int t = 0; t < 60; t += 5)
+            later(t, () -> {
+                for (int i = 0; i < 100; i++)
+                    particles(p, "minecraft:dust{color:[1.0,0.0,0.0],scale:4}", ring(at.add(0, 1, 0), i, 100, 50), 0.3, 1, 4);
+                KitManager.run(p, "playsound minecraft:block.note_block.bell master @a ~ ~ ~ 4 0.5");
+            });
+        // eight beams slam down one after another
+        for (int k = 0; k < 8; k++) {
+            Vec3 spot = ring(at, k, 8, 36);
+            later(60 + k * 6, () -> {
+                pillar(p, tag, spot, "white_concrete", 8, height);
+                particles(p, "minecraft:explosion_emitter", spot.add(0, 1, 0), 4, 2, 8);
+                KitManager.run(p, "playsound minecraft:entity.lightning_bolt.thunder master @a ~ ~ ~ 4 0.7");
+            });
+        }
+        // the final strike
+        later(120, () -> {
+            pillar(p, tag, at, "white_concrete", 28, height);
+            pillar(p, tag, at, "white_stained_glass", 40, height);
+            nuke(p, s, at);
+            for (LivingEntity e : near(p, at, 50)) e.hurtServer(level, level.damageSources().fellOutOfWorld(), 200);
+        });
+        // crater 100 wide and 25 deep, one row per tick
+        for (int i = 0; i <= 100; i++) {
+            int x = i - 50;
+            later(121 + i, () -> {
+                for (int z = -50; z <= 50; z++) {
+                    double d = Math.sqrt(x * x + z * z) / (49 + Math.random() * 2);
+                    if (d > 1) continue;
+                    int floor = mid.getY() - (int) Math.round(25 * (1 - d * d) + Math.random() * 2);
+                    for (int y = level.getMaxY(); y > floor; y--)
+                        erase(level, new BlockPos(mid.getX() + x, y, mid.getZ() + z));
+                }
+            });
+        }
+        cleanupLater(400, () -> removeBeam(p, tag));
+    }
+
     // timed effects
     static void tick(ServerPlayer p, State s) {
         boolean hide = p.isInvisible() && (s.kit.equals("ashswagg") || s.kit.equals("spoke"));
