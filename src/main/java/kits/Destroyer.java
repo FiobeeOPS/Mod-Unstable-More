@@ -247,7 +247,7 @@ final class Destroyer {
                 if (level.getBlockState(pos).getDestroySpeed(level, pos) < 0) continue;
                 float roll = random.nextFloat();
                 set(level, pos, roll < 0.04f ? Blocks.MAGMA_BLOCK : roll < 0.3f ? Blocks.BASALT
-                    : roll < 0.6f ? Blocks.BLACK_CONCRETE : Blocks.BLACKSTONE);
+                    : roll < 0.6f ? Blocks.OBSIDIAN : Blocks.BLACKSTONE);
             }
     }
 
