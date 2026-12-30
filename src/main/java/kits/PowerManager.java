@@ -54,6 +54,10 @@ public final class PowerManager {
         STATES.put(p.getUUID(), s);
         if (id.equals("lettuce")) p.getAttribute(Attributes.KNOCKBACK_RESISTANCE).setBaseValue(0.5);
     }
+    static boolean isWemmbu(UUID id) {
+        State s = STATES.get(id);
+        return s != null && s.kit.equals("wemmbu");
+    }
     static boolean isMaceUser(String kit) { return kit.equals("wemmbu") || kit.equals("ashswagg") || kit.equals("shoebilly"); }
     static boolean isMinion(ServerPlayer p, net.minecraft.world.entity.Entity e) {
         return e != null && e.getName().getString().startsWith(p.getScoreboardName() + "'s ");
@@ -94,6 +98,7 @@ public final class PowerManager {
             State s = STATES.get(entity.getUUID());
             if (s == null || !(entity instanceof ServerPlayer p)) return true;
             if (isMinion(p, source.getEntity())) return false;
+            if (s.kit.equals("wemmbu") && source.is(DamageTypeTags.IS_FIRE)) return false;
             boolean boom = source.is(DamageTypeTags.IS_EXPLOSION);
             if (source.is(DamageTypeTags.IS_FALL) && (s.kit.equals("wemmbu") || s.kit.equals("shoebilly"))) return false;
             if (boom && (source.getEntity() == p || s.kit.equals("spoke") || s.kit.equals("theo") || s.kit.equals("parrot"))) return false;

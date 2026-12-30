@@ -615,6 +615,27 @@ final class Powers {
         cleanupLater(400, () -> removeBeam(p, tag));
     }
 
+    // Wemmbu's fiery walk: the ground turns to burning magma (sneak to pause)
+    static void hotWalk(ServerPlayer p) {
+        fx(p, MobEffects.FIRE_RESISTANCE, 2, 0);
+        p.clearFire();
+        if (!p.onGround() || p.isShiftKeyDown() || !Destroyer.inCrater(p)) return;
+        ServerLevel level = (ServerLevel) p.level();
+        BlockPos feet = p.blockPosition();
+        for (int x = -1; x <= 1; x++)
+            for (int z = -1; z <= 1; z++) {
+                BlockPos pos = feet.offset(x, 0, z), under = pos.below();
+                var ground = level.getBlockState(under);
+                if (ground.hasBlockEntity() || ground.getDestroySpeed(level, under) < 0
+                        || !ground.isFaceSturdy(level, under, Direction.UP)) continue;
+                level.setBlockAndUpdate(under, Blocks.MAGMA_BLOCK.defaultBlockState());
+                if (level.getBlockState(pos).isAir() && (x == 0 && z == 0 || Math.random() < 0.3))
+                    level.setBlockAndUpdate(pos, Blocks.FIRE.defaultBlockState());
+            }
+        for (LivingEntity e : near(p, p.position(), 4)) e.igniteForSeconds(8);
+        if (now % 3 == 0) vfx(p, p.position().add(0, 0.3, 0), 1.5, 6, "lava", "flame", "campfire_cosy_smoke", "cloud");
+    }
+
     // timed effects
     static void tick(ServerPlayer p, State s) {
         boolean hide = p.isInvisible() && (s.kit.equals("ashswagg") || s.kit.equals("spoke"));
@@ -636,6 +657,7 @@ final class Powers {
         if (s.reign > 0 && s.arenaTicks > 0) near(p, s.arena, s.arenaRadius).forEach(Powers::stashTotem);
         s.beams.removeIf(beam -> beam.end() <= now);
         for (Beam beam : s.beams) orbital(p, s, beam.at(), beam.end() - now);
+        if (s.kit.equals("wemmbu")) hotWalk(p);
         if (s.kit.equals("flame") && (s.god > 0 || s.lifesteal > 0)) {
             fx(p, MobEffects.FIRE_RESISTANCE, 3, 0);
             fireWalk(p);

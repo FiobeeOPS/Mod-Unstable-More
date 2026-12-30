@@ -143,6 +143,12 @@ final class Destroyer {
         }
     }
 
+    // is this player standing inside a Destroyer crater that is still hot?
+    static boolean inCrater(ServerPlayer p) {
+        return p.level() == p.level().getServer().overworld()
+            && ZONES.stream().anyMatch(h -> Math.hypot(p.getX() - h.x(), p.getZ() - h.z()) <= RADIUS);
+    }
+
     static void cancel(ServerPlayer p) {
         if (job != null && job.owner.getUUID().equals(p.getUUID())) {
             remove(p.level().getServer(), job);
@@ -286,6 +292,7 @@ final class Destroyer {
                 if (e instanceof ItemEntity) { e.discard(); continue; }
                 if (!(e instanceof LivingEntity living) || !living.isAlive()) continue;
                 if (e instanceof ServerPlayer o && (o.isCreative() || o.isSpectator())) continue;
+                if (e.getUUID().equals(h.owner()) || PowerManager.isWemmbu(e.getUUID())) continue;
                 living.igniteForSeconds(8);
                 living.hurtServer(level, level.damageSources().fellOutOfWorld(), 8);
             }
