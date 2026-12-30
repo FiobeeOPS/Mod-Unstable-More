@@ -33,16 +33,21 @@ final class Destroyer {
         Vec3 at, hole;
         String tag;
         int age;
-        final ArrayDeque<int[]> chunks = new ArrayDeque<>();
+        Crater crater;
     }
     private static final List<Heat> ZONES = new ArrayList<>();
+    private record Crater(Vec3 at, List<int[]> pending) {}
+    private static final List<Crater> CRATERS = new ArrayList<>();
     private static Job job;
     private static int count;
 
     static void init() {
         ServerTickEvents.END_SERVER_TICK.register(Destroyer::tick);
         ServerLifecycleEvents.SERVER_STARTED.register(Destroyer::load);
-        ServerLifecycleEvents.SERVER_STOPPING.register(server -> job = null);
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            saveCraters(server);
+            job = null;
+        });
         CommandRegistrationCallback.EVENT.register((dispatcher, access, env) ->
             {
             dispatcher.register(Commands.literal("unstabledoom").executes(c -> {
@@ -51,6 +56,8 @@ final class Destroyer {
             }));
             dispatcher.register(Commands.literal("unstablecool").executes(c -> {
                 ZONES.clear();
+                CRATERS.clear();
+                saveCraters(c.getSource().getServer());
                 save(c.getSource().getServer());
                 return 1;
             }));
@@ -67,7 +74,39 @@ final class Destroyer {
                 .map(h -> h.x() + ";" + h.z() + ";" + h.until() + ";" + h.owner()).toList());
         } catch (Exception e) { e.printStackTrace(); }
     }
+    private static Path craterFile(MinecraftServer server) {
+        return server.getWorldPath(LevelResource.ROOT).resolve("unstablesmp_craters.txt");
+    }
+    private static void saveCraters(MinecraftServer server) {
+        try {
+            List<String> lines = new ArrayList<>();
+            for (Crater c : CRATERS) {
+                StringBuilder line = new StringBuilder(c.at().x + ";" + c.at().y + ";" + c.at().z + ";");
+                for (int[] chunk : c.pending()) line.append(chunk[0]).append(',').append(chunk[1]).append(' ');
+                lines.add(line.toString());
+            }
+            Files.write(craterFile(server), lines);
+        } catch (Exception e) { e.printStackTrace(); }
+    }
+    private static void loadCraters(MinecraftServer server) {
+        CRATERS.clear();
+        try {
+            if (Files.exists(craterFile(server)))
+                for (String line : Files.readAllLines(craterFile(server))) {
+                    String[] a = line.split(";");
+                    if (a.length < 4) continue;
+                    List<int[]> pending = new ArrayList<>();
+                    for (String pair : a[3].trim().split(" ")) {
+                        String[] xz = pair.split(",");
+                        pending.add(new int[]{Integer.parseInt(xz[0]), Integer.parseInt(xz[1])});
+                    }
+                    CRATERS.add(new Crater(new Vec3(Double.parseDouble(a[0]), Double.parseDouble(a[1]), Double.parseDouble(a[2])), pending));
+                }
+        } catch (Exception e) { e.printStackTrace(); }
+    }
+
     private static void load(MinecraftServer server) {
+        loadCraters(server);
         ZONES.clear();
         try {
             if (Files.exists(file(server)))
@@ -97,7 +136,7 @@ final class Destroyer {
             for (int z = -r; z <= r; z++)
                 if (x * x + z * z <= r * r) list.add(new int[]{cx + x, cz + z, x * x + z * z});
         list.sort(Comparator.comparingInt(a -> a[2]));
-        j.chunks.addAll(list);
+        j.crater = new Crater(j.at, list);
         job = j;
         command(level.getServer(), "title @a title {text:\"CIVILIZATION DESTROYER\",color:\"dark_purple\",bold:true}");
         double height = level.getMaxY() + 1 - j.at.y;
@@ -152,6 +191,7 @@ final class Destroyer {
     static void cancel(ServerPlayer p) {
         if (job != null && job.owner.getUUID().equals(p.getUUID())) {
             remove(p.level().getServer(), job);
+            CRATERS.remove(job.crater);
             job = null;
         }
     }
@@ -165,6 +205,7 @@ final class Destroyer {
         ServerLevel level = server.overworld();
         long time = level.getGameTime();
         if (time % 10 == 0 && !ZONES.isEmpty()) heat(server, level, time);
+        if (!CRATERS.isEmpty()) absorb(server, level, time);
         if (job == null) return;
         Job j = job;
         j.age++;
@@ -177,12 +218,13 @@ final class Destroyer {
         if (j.age == 100) command(server, "kill @e[type=item_display,tag=" + j.tag + "beam]");
         suck(server, level, j);
         if (j.age < 100) return;
-        // eat as many chunks as fit in 25 ms of this tick
-        long begin = System.nanoTime();
-        while (!j.chunks.isEmpty() && System.nanoTime() - begin < 250_000_000L) devour(level, j, j.chunks.poll());
+        if (j.age == 100) {
+            CRATERS.add(j.crater);
+            saveCraters(server);
+        }
         if (j.age % 5 == 0) command(server, "title " + j.owner.getStringUUID()
-            + " actionbar {text:\"Black hole absorbing - " + j.chunks.size() + " chunks left\",color:\"light_purple\"}");
-        if (j.chunks.isEmpty() && j.age > 300) {
+            + " actionbar {text:\"Black hole absorbing\",color:\"light_purple\"}");
+        if (j.age > 400) {
             for (int r = 40; r <= RADIUS; r += 40)
                 for (int i = 0; i < 40; i++)
                     command(server, "particle minecraft:explosion_emitter " + Powers.xyz(Powers.ring(j.at.add(0, 3, 0), i, 40, r)) + " 3 3 3 0 3 force");
@@ -232,20 +274,40 @@ final class Destroyer {
         }
     }
 
+    // Only chunks that are already loaded are destroyed, nearest the centre first.
+    // The rest wait until someone travels there, so nothing is force-loaded.
+    private static void absorb(MinecraftServer server, ServerLevel level, long time) {
+        Runtime jvm = Runtime.getRuntime();
+        long free = jvm.maxMemory() - jvm.totalMemory() + jvm.freeMemory();
+        if (free < jvm.maxMemory() / 4) return; // let lighting and saving catch up first
+        int done = 0;
+        for (Crater crater : CRATERS) {
+            var pending = crater.pending().iterator();
+            while (pending.hasNext() && done < 1) {
+                int[] chunk = pending.next();
+                if (!level.hasChunk(chunk[0], chunk[1])) continue;
+                devour(level, crater.at(), chunk);
+                done++;
+                pending.remove();
+            }
+        }
+        CRATERS.removeIf(c -> c.pending().isEmpty());
+        if (time % 1200 == 0) saveCraters(server);
+    }
+
     private static void set(ServerLevel level, BlockPos pos, Block block) {
         // 18 = update clients only, so water and sand do not pour back in
         level.setBlock(pos, block.defaultBlockState(), 18);
     }
 
-    private static void devour(ServerLevel level, Job j, int[] chunk) {
-        level.getChunk(chunk[0], chunk[1]);
+    private static void devour(ServerLevel level, Vec3 at, int[] chunk) {
         var random = level.getRandom();
         for (int x = chunk[0] * 16; x < chunk[0] * 16 + 16; x++)
             for (int z = chunk[1] * 16; z < chunk[1] * 16 + 16; z++) {
-                double d = Math.hypot(x - j.at.x, z - j.at.z) / RADIUS;
+                double d = Math.hypot(x - at.x, z - at.z) / RADIUS;
                 if (d > 1) continue;
                 int top = level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z) - 1;
-                double bowl = j.at.y - DEPTH * (1 - d * d) + 2 * Math.sin(x * 0.07) + 2 * Math.cos(z * 0.05);
+                double bowl = at.y - DEPTH * (1 - d * d) + 2 * Math.sin(x * 0.07) + 2 * Math.cos(z * 0.05);
                 if (d > 0.85) bowl += Math.max(0, top - bowl) * (d - 0.85) / 0.15; // soft rim
                 int floor = Math.max((int) Math.min(top, bowl), level.getMinY() + 3);
                 BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
