@@ -26,7 +26,7 @@ import net.minecraft.world.phys.Vec3;
 
 // Civilization Destroyer: sky beam, black hole, 1000-wide crater, 3 days of heat
 final class Destroyer {
-    private static final int RADIUS = 500, DEPTH = 50;
+    private static final int RADIUS = 500, DEPTH = 90;
     private record Heat(int x, int z, long until, UUID owner) {}
     private static final class Job {
         ServerPlayer owner;
@@ -44,11 +44,17 @@ final class Destroyer {
         ServerLifecycleEvents.SERVER_STARTED.register(Destroyer::load);
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> job = null);
         CommandRegistrationCallback.EVENT.register((dispatcher, access, env) ->
+            {
+            dispatcher.register(Commands.literal("unstabledoom").executes(c -> {
+                start(c.getSource().getPlayerOrException());
+                return 1;
+            }));
             dispatcher.register(Commands.literal("unstablecool").executes(c -> {
                 ZONES.clear();
                 save(c.getSource().getServer());
                 return 1;
-            })));
+            }));
+            });
     }
 
     // heat zones are kept in a file in the world folder, so they survive a restart
@@ -167,8 +173,14 @@ final class Destroyer {
         if (j.age < 100) return;
         // eat as many chunks as fit in 25 ms of this tick
         long begin = System.nanoTime();
-        while (!j.chunks.isEmpty() && System.nanoTime() - begin < 25_000_000L) devour(level, j, j.chunks.poll());
+        while (!j.chunks.isEmpty() && System.nanoTime() - begin < 250_000_000L) devour(level, j, j.chunks.poll());
+        if (j.age % 5 == 0) command(server, "title " + j.owner.getStringUUID()
+            + " actionbar {text:\"Black hole absorbing - " + j.chunks.size() + " chunks left\",color:\"light_purple\"}");
         if (j.chunks.isEmpty() && j.age > 300) {
+            for (int r = 40; r <= RADIUS; r += 40)
+                for (int i = 0; i < 40; i++)
+                    command(server, "particle minecraft:explosion_emitter " + Powers.xyz(Powers.ring(j.at.add(0, 3, 0), i, 40, r)) + " 3 3 3 0 3 force");
+            command(server, "playsound minecraft:entity.generic.explode master @a ~ ~ ~ 1000 0.4 1");
             remove(server, j);
             command(server, "particle minecraft:explosion_emitter " + Powers.xyz(j.hole) + " 30 30 30 0 200 force");
             Powers.nuke(j.owner, new PowerManager.State(), j.at);
@@ -248,6 +260,7 @@ final class Destroyer {
                 float roll = random.nextFloat();
                 set(level, pos, roll < 0.04f ? Blocks.MAGMA_BLOCK : roll < 0.3f ? Blocks.BASALT
                     : roll < 0.6f ? Blocks.OBSIDIAN : Blocks.BLACKSTONE);
+                if (random.nextFloat() < 0.05f && level.getBlockState(pos.move(0, 1, 0)).isAir()) set(level, pos, Blocks.FIRE);
             }
     }
 
@@ -255,18 +268,27 @@ final class Destroyer {
         if (ZONES.removeIf(h -> time >= h.until())) save(server);
         List<Entity> entities = new ArrayList<>();
         level.getAllEntities().forEach(entities::add);
-        for (Heat h : ZONES)
-            for (Entity e : entities) {
-                if (e.getUUID().equals(h.owner()) || e instanceof Display) continue;
-                if (Math.hypot(e.getX() - h.x(), e.getZ() - h.z()) > RADIUS) continue;
-                if (e instanceof ItemEntity) e.discard();
-                if (!(e instanceof LivingEntity living) || !living.isAlive()) continue;
-                if (e instanceof ServerPlayer o) {
-                    if (o.isCreative() || o.isSpectator()) continue;
-                    command(server, "execute at " + o.getStringUUID() + " run particle minecraft:lava ~ ~ ~ 8 1 8 0 30 force");
+        for (Heat h : ZONES) {
+            // steam rising off the hot ground around each player, Creative included
+            for (ServerPlayer o : level.players()) {
+                if (Math.hypot(o.getX() - h.x(), o.getZ() - h.z()) > RADIUS) continue;
+                for (int i = 0; i < 60; i++) {
+                    int x = (int) (o.getX() + Math.random() * 128 - 64), z = (int) (o.getZ() + Math.random() * 128 - 64);
+                    int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z);
+                    String type = i % 3 == 0 ? "campfire_cosy_smoke" : i % 3 == 1 ? "cloud" : "white_smoke";
+                    command(server, "particle minecraft:" + type + " " + x + " " + (y + 1) + " " + z + " 1 1 1 0.02 6 force");
+                    if (i % 10 == 0) command(server, "particle minecraft:lava " + x + " " + (y + 0.2) + " " + z + " 1 0 1 0 4 force");
                 }
-                living.igniteForSeconds(8);
-                living.hurtServer(level, level.damageSources().fellOutOfWorld(), 5);
             }
+            for (Entity e : entities) {
+                if (e instanceof Display || e.isRemoved()) continue;
+                if (Math.hypot(e.getX() - h.x(), e.getZ() - h.z()) > RADIUS) continue;
+                if (e instanceof ItemEntity) { e.discard(); continue; }
+                if (!(e instanceof LivingEntity living) || !living.isAlive()) continue;
+                if (e instanceof ServerPlayer o && (o.isCreative() || o.isSpectator())) continue;
+                living.igniteForSeconds(8);
+                living.hurtServer(level, level.damageSources().fellOutOfWorld(), 8);
+            }
+        }
     }
 }
